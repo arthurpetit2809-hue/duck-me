@@ -65,6 +65,8 @@ namespace DuckMe
             AttackKnob.ValueChanged += v => { W.AttackMs = Math.Round(v, 1); A.ApplyAndSave(); };
             ReleaseKnob.ValueChanged += v => { W.ReleaseMs = Math.Round(v, 1); A.ApplyAndSave(); };
             ResumeKnob.ValueChanged += v => { W.ResumeSec = Math.Round(v, 1); A.ApplyAndSave(); };
+            AttackCurve.BendChanged += v => { W.AttackCurve = v; A.ApplyAndSave(); };
+            ReleaseCurve.BendChanged += v => { W.ReleaseCurve = v; A.ApplyAndSave(); };
 
             IntMeter.DefaultThreshold = -40;
             MicMeter.DefaultThreshold = -35;
@@ -135,6 +137,8 @@ namespace DuckMe
                 AttackKnob.Value = W.AttackMs;
                 ReleaseKnob.Value = W.ReleaseMs;
                 ResumeKnob.Value = W.ResumeSec;
+                AttackCurve.Bend = W.AttackCurve;
+                ReleaseCurve.Bend = W.ReleaseCurve;
 
                 IntMeter.Threshold = W.ThreshInt; IntValue.Text = Db(W.ThreshInt);
                 MicMeter.Threshold = W.ThreshMic; MicValue.Text = Db(W.ThreshMic);
@@ -173,6 +177,7 @@ namespace DuckMe
                 RatioKnob.Visibility = pause ? Visibility.Collapsed : Visibility.Visible;
                 ReleaseKnob.Visibility = pause ? Visibility.Collapsed : Visibility.Visible;
                 ResumeKnob.Visibility = pause ? Visibility.Visible : Visibility.Collapsed;
+                CurveRow.Visibility = pause ? Visibility.Collapsed : Visibility.Visible;
                 AttackKnob.ToolTip = Loc.T(pause ? "TipAttackPause" : "TipAttack");
 
                 PowerBtn.IsChecked = A.Settings.Enabled;

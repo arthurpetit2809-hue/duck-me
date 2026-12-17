@@ -11,7 +11,7 @@
     <AssemblyName>DuckMe</AssemblyName>
     <RootNamespace>DuckMe</RootNamespace>
     <ApplicationIcon>Assets\duckme.ico</ApplicationIcon>
-    <Version>0.1.5</Version>
+    <Version>0.1.6</Version>
     <Product>Duck Me</Product>
     <Company>VILDO</Company>
     <EnableDefaultApplicationDefinition>false</EnableDefaultApplicationDefinition>

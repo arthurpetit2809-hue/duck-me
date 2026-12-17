@@ -309,4 +309,83 @@ namespace DuckMe
             ValueChanged?.Invoke(v);
         }
     }
+
+    /// <summary>
+    /// Petit graphe de forme de courbe sous Attack / Release : il montre le niveau de la musique duckée
+    /// pendant la durée réglée. Glisser vers le haut / le bas courbe la ligne (comme Alt+glisser dans Ableton).
+    /// </summary>
+    public class CurveEditor : FrameworkElement
+    {
+        public bool IsAttack { get; set; } = true;
+        double _bend;
+        public double Bend { get => _bend; set { _bend = Math.Clamp(value, -1, 1); InvalidateVisual(); } }
+        public event Action<double> BendChanged;
+
+        static readonly Brush Tile = Pal.B("#D2D2D2");
+        static readonly Brush Fill = Pal.B("#5524A9E1");
+        static readonly Pen Line = Pal.P("#1E7FB0", 2);
+        static readonly Pen Grid = Pal.P("#B4B4B4", 1);
+        static readonly Brush Handle = Pal.B("#262626");
+
+        public CurveEditor() { Width = 88; Height = 52; Cursor = Cursors.SizeNS; }
+
+        protected override void OnRender(DrawingContext dc)
+        {
+            double w = ActualWidth, h = ActualHeight;
+            dc.DrawRectangle(Tile, null, new Rect(0, 0, w, h));
+            var r = new Rect(8, 7, w - 16, h - 14);
+            dc.DrawLine(Grid, new Point(r.Left, r.Top), new Point(r.Right, r.Top));
+            dc.DrawLine(Grid, new Point(r.Left, r.Bottom), new Point(r.Right, r.Bottom));
+
+            // niveau : l'attaque descend (haut -> bas), le release remonte (bas -> haut)
+            Point P(double x)
+            {
+                double g = GrRamp.Shape(x, _bend, IsAttack);
+                double level = IsAttack ? 1 - g : g;   // 1 = niveau normal, 0 = niveau duck
+                return new Point(r.Left + x * r.Width, r.Bottom - level * r.Height);
+            }
+            var line = new StreamGeometry();
+            var area = new StreamGeometry();
+            using (var c = line.Open())
+            using (var a = area.Open())
+            {
+                c.BeginFigure(P(0), false, false);
+                a.BeginFigure(new Point(r.Left, r.Bottom), true, true);
+                a.LineTo(P(0), false, false);
+                for (int i = 1; i <= 40; i++) { var p = P(i / 40.0); c.LineTo(p, true, true); a.LineTo(p, false, false); }
+                a.LineTo(new Point(r.Right, r.Bottom), false, false);
+            }
+            line.Freeze(); area.Freeze();
+            dc.DrawGeometry(Fill, null, area);
+            dc.DrawGeometry(null, Line, line);
+            dc.DrawEllipse(Handle, null, P(0.5), 3.5, 3.5);
+        }
+
+        bool _drag; double _lastY;
+        protected override void OnMouseLeftButtonDown(MouseButtonEventArgs e)
+        {
+            if (e.ClickCount == 2) { Set(0); e.Handled = true; return; }
+            _drag = true; _lastY = e.GetPosition(this).Y; CaptureMouse(); e.Handled = true;
+        }
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            if (!_drag) return;
+            double y = e.GetPosition(this).Y, dy = _lastY - y; _lastY = y;
+            double px = Keyboard.Modifiers.HasFlag(ModifierKeys.Shift) ? 600 : 70;
+            Set(_bend + dy / px);
+        }
+        protected override void OnMouseLeftButtonUp(MouseButtonEventArgs e) { if (_drag) { _drag = false; ReleaseMouseCapture(); } }
+        protected override void OnMouseWheel(MouseWheelEventArgs e)
+        {
+            double step = Keyboard.Modifiers.HasFlag(ModifierKeys.Shift) ? 0.01 : 0.05;
+            Set(_bend + Math.Sign(e.Delta) * step); e.Handled = true;
+        }
+        void Set(double v)
+        {
+            v = Math.Round(Math.Clamp(v, -1, 1), 3);
+            if (Math.Abs(v) < 0.02) v = 0;   // aimante la ligne droite
+            if (Math.Abs(v - _bend) < 1e-9) return;
+            Bend = v; BendChanged?.Invoke(v);
+        }
+    }
 }

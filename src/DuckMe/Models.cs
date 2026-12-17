@@ -39,6 +39,8 @@ namespace DuckMe
         public double Ratio { get; set; } = 66;       // %
         public double AttackMs { get; set; } = 20;
         public double ReleaseMs { get; set; } = 400;
+        public double AttackCurve { get; set; } = 0;    // -1..1, 0 = ligne droite
+        public double ReleaseCurve { get; set; } = 0;
         public double ResumeSec { get; set; } = 5;
 
         public Preset Clone()

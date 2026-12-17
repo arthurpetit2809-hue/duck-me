@@ -275,6 +275,12 @@
                     <local:Knob x:Name="ReleaseKnob" ToolTip="{Binding [TipRelease], Source={x:Static local:Loc.I}}"/>
                     <local:Knob x:Name="ResumeKnob" ToolTip="{Binding [TipResume], Source={x:Static local:Loc.I}}"/>
                 </StackPanel>
+                <!-- Forme des courbes Attack / Release -->
+                <StackPanel x:Name="CurveRow" Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,6,0,0">
+                    <Border Width="88" Margin="0,0,10,0"/>
+                    <local:CurveEditor x:Name="AttackCurve" IsAttack="True" Margin="0,0,10,0" ToolTip="{Binding [TipCurve], Source={x:Static local:Loc.I}}"/>
+                    <local:CurveEditor x:Name="ReleaseCurve" IsAttack="False" ToolTip="{Binding [TipCurve], Source={x:Static local:Loc.I}}"/>
+                </StackPanel>
             </StackPanel>
 
             <!-- Droite : programmes duckés -->

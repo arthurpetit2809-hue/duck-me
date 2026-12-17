@@ -24,6 +24,7 @@ namespace DuckMe
         public bool ExtEnabled;
         public double Ratio;      // 0..1
         public double AttackS, ReleaseS, ResumeS;
+        public double AttackCurve, ReleaseCurve;   // -1..1 (0 = ligne droite)
         public Dictionary<string, string> FamilyToExe = new();
 
         public static EngineConfig From(Preset p, bool enabled) => new EngineConfig
@@ -45,6 +46,8 @@ namespace DuckMe
             AttackS = Math.Max(0.02, p.AttackMs / 1000.0),
             ReleaseS = Math.Max(0.02, p.ReleaseMs / 1000.0),
             ResumeS = Math.Max(0.1, p.ResumeSec),
+            AttackCurve = Math.Clamp(p.AttackCurve, -1, 1),
+            ReleaseCurve = Math.Clamp(p.ReleaseCurve, -1, 1),
             FamilyToExe = p.RefPrograms.Concat(p.DuckPrograms)
                 .Where(x => !string.IsNullOrEmpty(x.AppFamily))
                 .GroupBy(x => x.AppFamily.ToLowerInvariant())
@@ -102,6 +105,7 @@ namespace DuckMe
             public float Base = -1;     // volume de l'utilisateur
             public float LastSet = -1;  // dernier volume écrit par Duck Me (-1 = pas touché)
             public double GrDb;
+            public readonly GrRamp Ramp = new();
             public double EnvDb = -90;  // niveau "avant ducking" lissé (pour la porte Ext)
             public bool Seen;
             public float PeakL, PeakR;
@@ -128,6 +132,8 @@ namespace DuckMe
         readonly Dictionary<string, MMDevice> _devices = new();
         MMDeviceEnumerator _enum;
         double _globalGr;
+        readonly GrRamp _globalRamp = new();
+        double _heldTarget, _holdT;
 
         // Sauvegarde des volumes d'origine en cas de plantage
         readonly string _restorePath = Path.Combine(SettingsStore.Dir, "restore.json");
@@ -402,9 +408,12 @@ namespace DuckMe
             }
             if (!duckActive) target = 0;
 
-            double aCoef = Math.Exp(-dt / cfg.AttackS);
-            double rCoef = Math.Exp(-dt / cfg.ReleaseS);
-            _globalGr = Smooth(_globalGr, target, aCoef, rCoef);
+            // petit maintien (60 ms) pour ne pas relâcher entre deux crêtes
+            if (target >= _heldTarget) { _heldTarget = target; _holdT = 0.06; }
+            else { _holdT -= dt; if (_holdT <= 0) _heldTarget = target; }
+            target = _heldTarget;
+
+            _globalGr = _globalRamp.Step(target, dt, cfg);
 
             double maxGr = 0;
             bool anyGateClosed = false, anyGateOpen = false;
@@ -429,7 +438,7 @@ namespace DuckMe
                 if (t.EnvDb > -80) { if (gateOpen) anyGateOpen = true; else anyGateClosed = true; }
 
                 double tt = gateOpen ? target : 0;
-                t.GrDb = Smooth(t.GrDb, tt, aCoef, rCoef);
+                t.GrDb = t.Ramp.Step(tt, dt, cfg);
                 if (t.GrDb < 0.01 && tt == 0) t.GrDb = 0;
                 maxGr = Math.Max(maxGr, t.GrDb);
 
@@ -530,8 +539,10 @@ namespace DuckMe
                 }
                 t.LastSet = -1;
                 t.GrDb = 0;
+                t.Ramp.Reset();
             }
             _globalGr = 0;
+            _globalRamp.Reset();
         }
 
         readonly Dictionary<string, float> _touched = new();
@@ -620,6 +631,71 @@ namespace DuckMe
         {
             try { _cap.StopRecording(); } catch { }
             try { _cap.Dispose(); } catch { }
+        }
+    }
+}
+
+namespace DuckMe
+{
+    /// <summary>
+    /// Fait évoluer la réduction de gain (en dB) par rampes de durée fixe : l'Attack quand ça baisse,
+    /// le Release quand ça remonte. La rampe est une ligne droite (en dB) ou une courbe exponentielle
+    /// réglée par AttackCurve / ReleaseCurve (comme les courbes d'automation d'Ableton).
+    /// </summary>
+    public sealed class GrRamp
+    {
+        public double Value;
+        double _from, _to, _t, _dur;
+        bool _active, _up;
+        const double K = 7;   // force max des courbes
+
+        public void Reset() { Value = 0; _active = false; }
+
+        /// <summary>Progression 0..1 de la rampe selon la courbe (bend : -1..1, + = courbe vers le haut sur le graphe du niveau).</summary>
+        public static double Shape(double x, double bend, bool attack)
+        {
+            x = Math.Clamp(x, 0, 1);
+            double a = (attack ? 1 : -1) * bend * K;
+            if (Math.Abs(a) < 1e-3) return x;
+            return (Math.Exp(a * x) - 1) / (Math.Exp(a) - 1);
+        }
+
+        public double Step(double target, double dt, EngineConfig cfg)
+        {
+            if (!_active)
+            {
+                if (Math.Abs(target - Value) < 0.05) { Value = target; return Value; }
+                Start(target, cfg);
+            }
+            else
+            {
+                bool up = target > Value;
+                if (up != _up && Math.Abs(target - Value) > 0.3) Start(target, cfg);       // changement de sens
+                else if (Math.Abs(target - _to) > 0.01) Retarget(target, cfg);              // même sens, nouvelle cible
+            }
+            _t += dt;
+            double x = _dur <= 0 ? 1 : _t / _dur;
+            if (x >= 1) { Value = _to; _active = false; return Value; }
+            Value = _from + (_to - _from) * Shape(x, _up ? cfg.AttackCurve : cfg.ReleaseCurve, _up);
+            return Value;
+        }
+
+        void Start(double target, EngineConfig cfg)
+        {
+            _from = Value; _to = target; _t = 0;
+            _up = target > Value;
+            _dur = _up ? cfg.AttackS : cfg.ReleaseS;
+            _active = true;
+        }
+
+        // garde la même fin de rampe et reste continu
+        void Retarget(double target, EngineConfig cfg)
+        {
+            double x = _dur <= 0 ? 1 : _t / _dur;
+            double g = Shape(x, _up ? cfg.AttackCurve : cfg.ReleaseCurve, _up);
+            if (g >= 0.999) { Start(target, cfg); return; }
+            _from = (Value - target * g) / (1 - g);
+            _to = target;
         }
     }
 }
