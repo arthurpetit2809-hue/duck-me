@@ -28,9 +28,10 @@ jobs:
           [xml]$p = Get-Content src/DuckMe/DuckMe.csproj
           $ver = @($p.Project.PropertyGroup | ForEach-Object { $_.Version } | Where-Object { $_ })[0]
           echo "VERSION=$ver" >> $env:GITHUB_ENV
-          gh release view "v$ver" --repo ${{ github.repository }} *> $null
-          if ($LASTEXITCODE -eq 0) { echo "skip=true" >> $env:GITHUB_OUTPUT; Write-Host "v$ver existe deja : rien a publier" }
-          else { echo "skip=false" >> $env:GITHUB_OUTPUT; Write-Host "Nouvelle version v$ver" }
+          $draft = gh release view "v$ver" --repo ${{ github.repository }} --json isDraft --jq .isDraft 2>$null
+          if ($LASTEXITCODE -eq 0 -and $draft -eq 'false') { echo "skip=true" >> $env:GITHUB_OUTPUT; Write-Host "v$ver existe deja : rien a publier"; exit 0 }
+          if ($draft -eq 'true') { Write-Host "Brouillon v$ver laisse par un essai rate : suppression"; gh release delete "v$ver" --repo ${{ github.repository }} --yes }
+          echo "skip=false" >> $env:GITHUB_OUTPUT; Write-Host "Nouvelle version v$ver"
           exit 0
 
       - uses: actions/setup-dotnet@v4
