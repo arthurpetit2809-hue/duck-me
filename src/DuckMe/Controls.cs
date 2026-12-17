@@ -173,14 +173,21 @@ namespace DuckMe
         }
     }
 
-    /// <summary>Vumètre de réduction de gain (orange, du haut vers le bas).</summary>
+    /// <summary>Vumètre de réduction de gain (orange, du haut vers le bas) avec un curseur de limite max.</summary>
     public class GrMeter : FrameworkElement
     {
-        public const double RangeDb = 40;
+        public const double RangeDb = 40;          // curseur tout en bas = pas de limite
         double _gr;
+        double _limit = RangeDb;
         public bool Dimmed { get; set; }
+        public bool ShowLimit { get; set; } = true;
+        public double Limit { get => _limit; set { _limit = Math.Clamp(value, 0.5, RangeDb); InvalidateVisual(); } }
+        public bool HasLimit => _limit < RangeDb - 0.01;
+        public event Action<double> LimitChanged;
 
-        public GrMeter() { Width = 30; }
+        static readonly Pen LimitPen = Pal.P("#FFD27A", 2);
+
+        public GrMeter() { Width = 54; Cursor = Cursors.SizeNS; }
 
         public void Push(double gr)
         {
@@ -188,9 +195,12 @@ namespace DuckMe
             InvalidateVisual();
         }
 
+        Rect Bar => new Rect(0, 4, 30, Math.Max(10, ActualHeight - 8));
+
         protected override void OnRender(DrawingContext dc)
         {
-            var r = new Rect(0, 4, ActualWidth, Math.Max(10, ActualHeight - 8));
+            dc.DrawRectangle(Brushes.Transparent, null, new Rect(0, 0, ActualWidth, ActualHeight));
+            var r = Bar;
             dc.DrawRectangle(Pal.BarBg, Pal.FramePen, r);
             double frac = _gr >= Engine.MuteDb - 0.5 ? 1 : Math.Clamp(_gr / RangeDb, 0, 1);
             if (frac > 0.002)
@@ -202,10 +212,53 @@ namespace DuckMe
             }
             foreach (var t in new[] { 10.0, 20.0, 30.0 })
             {
-                double y = r.Top + (r.Height) * t / RangeDb;
+                double y = r.Top + r.Height * t / RangeDb;
                 dc.DrawLine(Pal.TickPen, new Point(r.Left + 2, y), new Point(r.Left + 6, y));
                 dc.DrawLine(Pal.TickPen, new Point(r.Right - 6, y), new Point(r.Right - 2, y));
             }
+            if (!ShowLimit) return;
+            double ly = r.Top + r.Height * _limit / RangeDb;
+            if (HasLimit) dc.DrawLine(LimitPen, new Point(r.Left + 1, ly), new Point(r.Right - 1, ly));
+            var g = new StreamGeometry();
+            using (var c = g.Open())
+            {
+                c.BeginFigure(new Point(r.Right + 4, ly), true, true);
+                c.LineTo(new Point(r.Right + 22, ly - 11), true, false);
+                c.LineTo(new Point(r.Right + 22, ly + 11), true, false);
+            }
+            g.Freeze();
+            dc.DrawGeometry(HasLimit ? Pal.Marker : Pal.MarkerDim, null, g);
+        }
+
+        bool _drag; double _dragY, _dragStart;
+        protected override void OnMouseLeftButtonDown(MouseButtonEventArgs e)
+        {
+            if (!ShowLimit) return;
+            if (e.ClickCount == 2) { Set(RangeDb); e.Handled = true; return; }
+            _drag = true; _dragY = e.GetPosition(this).Y; _dragStart = _limit; CaptureMouse(); e.Handled = true;
+        }
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            if (!_drag) return;
+            double dy = e.GetPosition(this).Y - _dragY;
+            double dbPerPx = RangeDb / Bar.Height;
+            bool fine = Keyboard.Modifiers.HasFlag(ModifierKeys.Shift);
+            if (fine) dbPerPx *= 0.1;
+            Set(Math.Round(_dragStart + dy * dbPerPx, 1));
+            if (fine) { _dragStart = _limit; _dragY = e.GetPosition(this).Y; }
+        }
+        protected override void OnMouseLeftButtonUp(MouseButtonEventArgs e) { if (_drag) { _drag = false; ReleaseMouseCapture(); } }
+        protected override void OnMouseWheel(MouseWheelEventArgs e)
+        {
+            if (!ShowLimit) return;
+            double step = Keyboard.Modifiers.HasFlag(ModifierKeys.Shift) ? 0.1 : 0.5;
+            Set(Math.Round(_limit - Math.Sign(e.Delta) * step, 1)); e.Handled = true;
+        }
+        void Set(double v)
+        {
+            v = Math.Clamp(v, 0.5, RangeDb);
+            if (Math.Abs(v - _limit) < 0.0001) return;
+            Limit = v; LimitChanged?.Invoke(v);
         }
     }
 

@@ -68,6 +68,7 @@ namespace DuckMe
             AttackCurve.BendChanged += v => { W.AttackCurve = v; A.ApplyAndSave(); };
             ReleaseCurve.BendChanged += v => { W.ReleaseCurve = v; A.ApplyAndSave(); };
 
+            GrMeter.LimitChanged += v => { W.MaxGr = v; UpdateLimitText(); A.ApplyAndSave(); };
             IntMeter.DefaultThreshold = -40;
             MicMeter.DefaultThreshold = -35;
             MicMeter.ThresholdChanged += v => { W.ThreshMic = v; MicValue.Text = Db(v); A.ApplyAndSave(); };
@@ -87,6 +88,9 @@ namespace DuckMe
             IsVisibleChanged += (s, e) => { if (IsVisible) _timer.Start(); else _timer.Stop(); };
             Closing += OnClosing;
         }
+
+        void UpdateLimitText() =>
+            GrLimitText.Text = GrMeter.HasLimit && W.Mode == DuckMode.Duck ? string.Format(Loc.T("GrMax"), GrMeter.Limit.ToString("0.0")) : "";
 
         static string FormatMs(double v) => v < 1000 ? $"{v:0.0} ms" : $"{v / 1000:0.00} s";
         static string Db(double v) => $"{v:0.0} dB";
@@ -142,6 +146,7 @@ namespace DuckMe
 
                 IntMeter.Threshold = W.ThreshInt; IntValue.Text = Db(W.ThreshInt);
                 MicMeter.Threshold = W.ThreshMic; MicValue.Text = Db(W.ThreshMic);
+                GrMeter.Limit = W.MaxGr; UpdateLimitText();
                 ExtMeter.Threshold = W.ThreshExt; ExtValue.Text = Db(W.ThreshExt);
                 ExtCheck.IsChecked = W.ExtEnabled;
                 ExtMeter.ThresholdEnabled = W.ExtEnabled;
@@ -178,6 +183,7 @@ namespace DuckMe
                 ReleaseKnob.Visibility = pause ? Visibility.Collapsed : Visibility.Visible;
                 ResumeKnob.Visibility = pause ? Visibility.Visible : Visibility.Collapsed;
                 CurveRow.Visibility = pause ? Visibility.Collapsed : Visibility.Visible;
+                GrMeter.ShowLimit = !pause; GrMeter.InvalidateVisual(); UpdateLimitText();
                 AttackKnob.ToolTip = Loc.T(pause ? "TipAttackPause" : "TipAttack");
 
                 PowerBtn.IsChecked = A.Settings.Enabled;

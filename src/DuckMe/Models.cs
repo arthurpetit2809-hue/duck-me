@@ -37,6 +37,7 @@ namespace DuckMe
         public double ThreshMic { get; set; } = -35;
         public bool ExtEnabled { get; set; } = false;
         public double Ratio { get; set; } = 66;       // %
+        public double MaxGr { get; set; } = 40;       // dB ; 40 = pas de limite
         public double AttackMs { get; set; } = 20;
         public double ReleaseMs { get; set; } = 400;
         public double AttackCurve { get; set; } = 0;    // -1..1, 0 = ligne droite

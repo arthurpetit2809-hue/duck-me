@@ -23,6 +23,7 @@ namespace DuckMe
         public List<string> MicIds = new();   // entrées audio de référence (id du périphérique)
         public bool ExtEnabled;
         public double Ratio;      // 0..1
+        public double MaxGr;      // limite de réduction (dB), >= 40 = aucune
         public double AttackS, ReleaseS, ResumeS;
         public double AttackCurve, ReleaseCurve;   // -1..1 (0 = ligne droite)
         public Dictionary<string, string> FamilyToExe = new();
@@ -43,6 +44,7 @@ namespace DuckMe
             ThreshExt = p.ThreshExt,
             ExtEnabled = p.ExtEnabled,
             Ratio = Math.Clamp(p.Ratio / 100.0, 0, 1),
+            MaxGr = p.MaxGr,
             AttackS = Math.Max(0.02, p.AttackMs / 1000.0),
             ReleaseS = Math.Max(0.02, p.ReleaseMs / 1000.0),
             ResumeS = Math.Max(0.1, p.ResumeSec),
@@ -408,6 +410,7 @@ namespace DuckMe
                 if (cfg.Ratio >= 0.999) target = MuteDb;
                 else target = Math.Min(MuteDb, over * cfg.Ratio / (1.0 - cfg.Ratio));
             }
+            if (cfg.MaxGr < GrMeter.RangeDb - 0.01) target = Math.Min(target, cfg.MaxGr);   // limite de GR
             if (!duckActive) target = 0;
 
             // petit maintien (60 ms) pour ne pas relâcher entre deux crêtes

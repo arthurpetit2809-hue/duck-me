@@ -256,10 +256,13 @@
                         <TextBlock x:Name="ExtValue" Style="{StaticResource BigValue}"/>
                     </StackPanel>
                     <!-- GR -->
-                    <StackPanel Margin="0,0,26,0" ToolTip="{Binding [TipGr], Source={x:Static local:Loc.I}}">
-                        <TextBlock Style="{StaticResource BigLabel}" Text="{Binding [GR], Source={x:Static local:Loc.I}}" HorizontalAlignment="Center" Margin="0,0,0,6"/>
-                        <local:GrMeter x:Name="GrMeter" Height="320" HorizontalAlignment="Center"/>
+                    <StackPanel Margin="0,0,26,0">
+                        <TextBlock Style="{StaticResource BigLabel}" Text="{Binding [GR], Source={x:Static local:Loc.I}}" HorizontalAlignment="Center" Margin="0,0,0,6"
+                                   ToolTip="{Binding [TipGr], Source={x:Static local:Loc.I}}"/>
+                        <local:GrMeter x:Name="GrMeter" Height="320" HorizontalAlignment="Center" Margin="24,0,0,0"
+                                       ToolTip="{Binding [TipGrLimit], Source={x:Static local:Loc.I}}"/>
                         <TextBlock x:Name="GrValue" Style="{StaticResource BigValue}" MinWidth="70" TextAlignment="Center"/>
+                        <TextBlock x:Name="GrLimitText" FontSize="12" Foreground="#FFD27A" HorizontalAlignment="Center" Margin="0,4,0,0" MinHeight="16"/>
                     </StackPanel>
                     <!-- Out -->
                     <StackPanel ToolTip="{Binding [TipOut], Source={x:Static local:Loc.I}}">
