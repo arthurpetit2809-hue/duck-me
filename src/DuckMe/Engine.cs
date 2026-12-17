@@ -65,6 +65,7 @@ namespace DuckMe
         public bool GateClosed;      // la porte Ext empêche le ducking
         public bool RefActive;       // le son de référence dépasse le seuil
         public bool Paused;          // mode pause : des lecteurs sont en pause par Duck Me
+        public Dictionary<string, float> PerExe = new();   // niveau crête de chaque programme (pour les tuiles)
     }
 
     public sealed class SessionInfo
@@ -93,6 +94,7 @@ namespace DuckMe
             public double GrDb;
             public double EnvDb = -90;  // niveau "avant ducking" lissé (pour la porte Ext)
             public bool Seen;
+            public float PeakL, PeakR;
         }
 
         volatile EngineConfig _cfg;
@@ -286,11 +288,15 @@ namespace DuckMe
         {
             float rl = 0, rr = 0, el = 0, er = 0, ol = 0, orr = 0;
             var ducked = new List<Tracked>();
+            var perExe = new Dictionary<string, float>();
             foreach (var t in _tracked.Values)
             {
+                ChannelPeaks(t, out var l, out var r);
+                t.PeakL = l; t.PeakR = r;
+                float m = Math.Max(l, r);
+                perExe[t.Exe] = perExe.TryGetValue(t.Exe, out var prev) ? Math.Max(prev, m) : m;
                 if (cfg.IsRef(t.Exe))
                 {
-                    ChannelPeaks(t, out var l, out var r);
                     rl = Math.Max(rl, l); rr = Math.Max(rr, r);
                 }
                 else if (cfg.IsDucked(t.Exe)) ducked.Add(t);
@@ -318,7 +324,7 @@ namespace DuckMe
             bool anyGateClosed = false, anyGateOpen = false;
             foreach (var t in ducked)
             {
-                ChannelPeaks(t, out var l, out var r);
+                float l = t.PeakL, r = t.PeakR;
                 ol = Math.Max(ol, l); orr = Math.Max(orr, r);
 
                 double g = GainFromGr(t.GrDb);
@@ -351,6 +357,7 @@ namespace DuckMe
                 OutL = ol, OutR = orr,
                 GrDb = ducked.Count > 0 ? maxGr : _globalGr,
                 AnyDucked = ducked.Count > 0,
+                PerExe = perExe,
                 GateClosed = cfg.ExtEnabled && refActive && anyGateClosed && !anyGateOpen,
                 RefActive = refActive,
                 Paused = MediaController.HasPausedSessions,

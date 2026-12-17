@@ -10,9 +10,24 @@ using System.Windows.Threading;
 
 namespace DuckMe
 {
-    public class TileVM
+    public class TileVM : INotifyPropertyChanged
     {
+        public event PropertyChangedEventHandler PropertyChanged;
         public bool IsAdd { get; set; }
+        public bool IsLocked { get; set; }
+        double _level;
+        /// <summary>Niveau 0..1 (affiché en barre verte en bas de la tuile).</summary>
+        public double Level
+        {
+            get => _level;
+            set
+            {
+                if (Math.Abs(value - _level) < 0.004) return;
+                _level = value;
+                PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(LevelWidth)));
+            }
+        }
+        public double LevelWidth => Math.Clamp(_level, 0, 1) * 80;
         public bool IsRefSide { get; set; }
         public ProgramRef Ref { get; set; }
         public ImageSource Icon { get; set; }
@@ -166,22 +181,41 @@ namespace DuckMe
             finally { _loading = old; }
         }
 
+        /// <summary>« Des programmes suivants » à gauche + « Tous sauf » à droite : les sources de référence
+        /// apparaissent automatiquement (verrouillées) dans les exclusions de droite.</summary>
+        bool Mirror => W.RefMode == SelectionMode.Only && W.DuckSelMode == SelectionMode.Except;
+
+        List<TileVM> _refTiles = new(), _duckTiles = new();
+
         void RebuildTiles()
         {
-            RefTiles.ItemsSource = MakeTiles(W.RefPrograms, true);
-            DuckTiles.ItemsSource = MakeTiles(W.DuckPrograms, false);
+            if (Mirror)
+            {
+                var refExes = new HashSet<string>(W.RefPrograms.Select(p => p.Exe));
+                if (W.DuckPrograms.RemoveAll(p => refExes.Contains(p.Exe)) > 0 && !_loading) A.ApplyAndSave();
+            }
+            _refTiles = MakeTiles(W.RefPrograms, true, null);
+            _duckTiles = MakeTiles(W.DuckPrograms, false, Mirror ? W.RefPrograms : null);
+            RefTiles.ItemsSource = _refTiles;
+            DuckTiles.ItemsSource = _duckTiles;
         }
 
-        List<TileVM> MakeTiles(List<ProgramRef> list, bool refSide)
+        static TileVM MakeTile(ProgramRef p, bool refSide, bool locked) => new TileVM
         {
-            var tiles = list.Select(p => new TileVM
-            {
-                Ref = p,
-                IsRefSide = refSide,
-                Icon = ProgramCatalog.GetIcon(p.Path, p.Exe),
-                Initial = string.IsNullOrEmpty(p.Name) ? "?" : p.Name.Substring(0, 1).ToUpperInvariant(),
-                Tip = p.Exe == ProgramCatalog.SystemExe ? Loc.T("SystemSounds") : p.Name,
-            }).ToList();
+            Ref = p,
+            IsRefSide = refSide,
+            IsLocked = locked,
+            Icon = ProgramCatalog.GetIcon(p.Path, p.Exe),
+            Initial = string.IsNullOrEmpty(p.Name) ? "?" : p.Name.Substring(0, 1).ToUpperInvariant(),
+            Tip = locked ? string.Format(Loc.T("TipLocked"), p.Name)
+                : p.Exe == ProgramCatalog.SystemExe ? Loc.T("SystemSounds") : p.Name,
+        };
+
+        List<TileVM> MakeTiles(List<ProgramRef> list, bool refSide, List<ProgramRef> locked)
+        {
+            var tiles = new List<TileVM>();
+            if (locked != null) tiles.AddRange(locked.Select(p => MakeTile(p, refSide, true)));
+            tiles.AddRange(list.Select(p => MakeTile(p, refSide, false)));
             tiles.Add(new TileVM { IsAdd = true, IsRefSide = refSide, Tip = Loc.T("TipAdd") });
             return tiles;
         }
@@ -195,6 +229,7 @@ namespace DuckMe
             IntMeter.Push(lv.RefL, lv.RefR, dt);
             ExtMeter.Push(lv.ExtL, lv.ExtR, dt);
             OutMeter.Push(lv.OutL, lv.OutR, dt);
+            UpdateActivity(lv, now);
 
             if (W.Mode == DuckMode.Pause)
             {
@@ -211,17 +246,53 @@ namespace DuckMe
             }
         }
 
+        double _lastSources;
+        void UpdateActivity(Levels lv, double now)
+        {
+            var per = lv.PerExe;
+            if (per == null) return;
+            foreach (var t in _refTiles.Concat(_duckTiles))
+            {
+                if (t.IsAdd || t.Ref == null) continue;
+                per.TryGetValue(t.Ref.Exe, out var pk);
+                double db = pk <= 0.00001f ? -90 : 20 * Math.Log10(pk);
+                double target = Math.Clamp((db + 60) / 60, 0, 1);
+                t.Level = target > t.Level ? target : Math.Max(target, t.Level - 0.04);
+            }
+
+            if (now - _lastSources < 0.25) return;
+            _lastSources = now;
+            var cfg = A.Config;
+            var names = per
+                .Where(kv => kv.Value > 0.001f && cfg.IsRef(kv.Key))
+                .OrderByDescending(kv => kv.Value)
+                .Select(kv => DisplayName(kv.Key))
+                .Distinct()
+                .Take(4)
+                .ToList();
+            IntSources.Text = names.Count == 0 ? "" : "♪ " + string.Join(", ", names);
+        }
+
+        string DisplayName(string exe)
+        {
+            var p = W.RefPrograms.Concat(W.DuckPrograms).FirstOrDefault(x => x.Exe == exe);
+            if (p != null && !string.IsNullOrEmpty(p.Name)) return p.Name;
+            if (exe == ProgramCatalog.SystemExe) return Loc.T("SystemSounds");
+            var s = A.Engine.Sessions.FirstOrDefault(x => x.Exe == exe);
+            return s != null && !string.IsNullOrEmpty(s.Path) ? ProcessUtil.FriendlyName(s.Path) : System.IO.Path.GetFileNameWithoutExtension(exe);
+        }
+
         // ------------------------------------------------------------ actions
         void RefMode_Changed(object s, SelectionChangedEventArgs e)
         {
             if (_loading || RefModeCombo.SelectedItem is not ComboBoxItem it) return;
-            W.RefMode = (SelectionMode)it.Tag; A.ApplyAndSave();
+            W.RefMode = (SelectionMode)it.Tag; RebuildTiles(); A.ApplyAndSave();
         }
 
         void DuckMode_Changed(object s, SelectionChangedEventArgs e)
         {
             if (_loading || DuckModeCombo.SelectedItem is not ComboBoxItem it) return;
-            W.DuckSelMode = (SelectionMode)it.Tag; A.ApplyAndSave();
+            W.DuckSelMode = (SelectionMode)it.Tag; RebuildTiles(); A.ApplyAndSave();
         }
 
         void ExtCheck_Click(object s, RoutedEventArgs e)
@@ -250,7 +321,9 @@ namespace DuckMe
         {
             if ((sender as FrameworkElement)?.Tag is not TileVM t || !t.IsAdd) return;
             var list = t.IsRefSide ? W.RefPrograms : W.DuckPrograms;
-            var picker = new ProgramPicker(list.Select(x => x.Exe)) { Owner = this };
+            var exclude = list.Select(x => x.Exe).ToList();
+            if (!t.IsRefSide && Mirror) exclude.AddRange(W.RefPrograms.Select(x => x.Exe));
+            var picker = new ProgramPicker(exclude) { Owner = this };
             if (picker.ShowDialog() == true && picker.Selected != null)
             {
                 foreach (var sel in picker.Selected)
@@ -262,7 +335,7 @@ namespace DuckMe
 
         void TileRemove_Click(object sender, RoutedEventArgs e)
         {
-            if ((sender as FrameworkElement)?.Tag is not TileVM t || t.Ref == null) return;
+            if ((sender as FrameworkElement)?.Tag is not TileVM t || t.Ref == null || t.IsLocked) return;
             (t.IsRefSide ? W.RefPrograms : W.DuckPrograms).Remove(t.Ref);
             RebuildTiles();
             A.ApplyAndSave();

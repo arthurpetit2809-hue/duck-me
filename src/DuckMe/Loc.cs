@@ -103,6 +103,9 @@ namespace DuckMe
                            "Ducking: programs go down like with a sidechain compressor.\nPause / Play: they pause, then resume after some silence."),
             ["TipPower"] = ("Activer / désactiver Duck Me", "Enable / disable Duck Me"),
             ["TipLang"] = ("Langue", "Language"),
+            ["TipSources"] = ("Programmes de référence qui sortent du son en ce moment.", "Reference programs currently playing sound."),
+            ["TipLocked"] = ("{0}\nSource de référence : jamais duckée (se gère à gauche).", "{0}\nReference source: never ducked (managed on the left)."),
+            ["CheckUpdate"] = ("Rechercher une mise à jour", "Check for updates"),
         };
     }
 }

@@ -15,6 +15,7 @@ namespace DuckMe
         public AppSettings Settings { get; private set; }
         public Engine Engine { get; private set; }
         public Updater Updater { get; private set; }
+        public EngineConfig Config => _cfg;
 
         MediaController _media;
         TrayIcon _tray;
@@ -82,6 +83,7 @@ namespace DuckMe
             _window.Show();
             if (_window.WindowState == WindowState.Minimized) _window.WindowState = WindowState.Normal;
             _window.Activate();
+            _ = Updater?.Check();
         }
 
         public void OnWindowHidden()
