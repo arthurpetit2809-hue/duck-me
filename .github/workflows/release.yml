@@ -1,11 +1,14 @@
 name: Release
 
-# Publie une nouvelle version : il suffit de pousser un tag "vX.Y.Z".
+# Publie automatiquement une nouvelle version quand le numéro <Version>
+# de src/DuckMe/DuckMe.csproj change sur la branche main.
 # GitHub compile Duck Me, l'empaquette avec Velopack et crée la Release
 # (c'est là que le logiciel installé va chercher ses mises à jour).
 on:
   push:
-    tags: ['v*']
+    branches: [main]
+    paths: ['src/**', '.github/workflows/release.yml']
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -16,26 +19,42 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Lire la version
+        id: v
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          [xml]$p = Get-Content src/DuckMe/DuckMe.csproj
+          $ver = ($p.Project.PropertyGroup | ForEach-Object { $_.Version } | Where-Object { $_ })[0]
+          echo "VERSION=$ver" >> $env:GITHUB_ENV
+          gh release view "v$ver" --repo ${{ github.repository }} *> $null
+          if ($LASTEXITCODE -eq 0) { echo "skip=true" >> $env:GITHUB_OUTPUT; Write-Host "v$ver existe deja : rien a publier" }
+          else { echo "skip=false" >> $env:GITHUB_OUTPUT; Write-Host "Nouvelle version v$ver" }
+          exit 0
+
       - uses: actions/setup-dotnet@v4
+        if: steps.v.outputs.skip != 'true'
         with:
           dotnet-version: '10.0.x'
 
-      - name: Version
-        shell: pwsh
-        run: echo "VERSION=$($env:GITHUB_REF_NAME.TrimStart('v'))" >> $env:GITHUB_ENV
-
       - name: Compiler
-        run: dotnet publish src/DuckMe/DuckMe.csproj -c Release -r win-x64 --self-contained true -p:Version=${{ env.VERSION }} -o publish
+        if: steps.v.outputs.skip != 'true'
+        run: dotnet publish src/DuckMe/DuckMe.csproj -c Release -r win-x64 --self-contained true -o publish
 
       - name: Installer vpk
+        if: steps.v.outputs.skip != 'true'
         run: dotnet tool install -g vpk --version 1.2.161
 
       - name: Récupérer la version précédente (mises à jour delta)
+        if: steps.v.outputs.skip != 'true'
         continue-on-error: true
         run: vpk download github --repoUrl https://github.com/${{ github.repository }} --token ${{ secrets.GITHUB_TOKEN }} -o releases
 
       - name: Empaqueter
+        if: steps.v.outputs.skip != 'true'
         run: vpk pack -u DuckMe -v ${{ env.VERSION }} -r win-x64 -p publish -e DuckMe.exe -o releases --packTitle "Duck Me" --packAuthors VILDO -i src/DuckMe/Assets/duckme.ico
 
       - name: Publier la Release
+        if: steps.v.outputs.skip != 'true'
         run: vpk upload github --repoUrl https://github.com/${{ github.repository }} --token ${{ secrets.GITHUB_TOKEN }} -o releases --publish --releaseName "Duck Me ${{ env.VERSION }}" --tag v${{ env.VERSION }}
