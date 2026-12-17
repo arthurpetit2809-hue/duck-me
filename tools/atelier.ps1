@@ -115,7 +115,8 @@ function Do-Action($verb, $arg, $out) {
             Stop-DuckMe
             $setup = Join-Path $Root 'releases\DuckMe-win-Setup.exe'
             if (-not (Test-Path $setup)) { "setup introuvable" | Out-File $out; return 1 }
-            Start-Process -FilePath $setup -Wait
+            Start-Process -FilePath $setup
+            Start-Sleep 20
             "installed" | Out-File $out -Encoding UTF8
             return 0
         }
