@@ -112,13 +112,15 @@ namespace DuckMe
             public double EnvDb = -90;  // niveau "avant ducking" lissé (pour la porte Ext)
             public bool Seen;
             public float PeakL, PeakR;
+            public float EffL, EffR;    // niveaux sans la copie éventuelle
             public string Dev;
 
             // Détection des sessions « loopback » (une appli qui ENREGISTRE le son du PC, ex. l'annulation
             // d'écho de Discord) : Windows les range avec les sessions de lecture, et leur vumètre recopie
             // le mélange de toutes les applis. On les repère parce que leur niveau suit exactement celui des autres.
             public bool IsLoopback;     // la session contient une copie du son des autres
-            public double CopyDb;       // niveau de cette copie par rapport au son des programmes duckés (dB)
+            public double CopyDb;       // niveau de cette copie par rapport au son de l'autre côté (dB)
+            public bool? SideRef;       // côté pour lequel la copie a été repérée
             public double Env, EnvO, MeanD, VarD = 100, MeanO, VarO, Samples, LoopTime, RealTime, IndepTime;
         }
 
@@ -290,6 +292,7 @@ namespace DuckMe
                 var cfg = _cfg;
                 var lv = Current;
                 var sb = new System.Text.StringBuilder();
+                sb.AppendLine($"mics={string.Join(",", _mics.Select(kv => kv.Value.CurrentPeak().ToString("0.000")))} out={Math.Max(lv.OutL, lv.OutR):0.000} ext={Math.Max(lv.ExtL, lv.ExtR):0.000}");
                 sb.AppendLine($"{DateTime.Now:HH:mm:ss.fff} enabled={cfg.Enabled} mode={cfg.Mode} thrInt={cfg.ThreshInt} ratio={cfg.Ratio:0.00} refActive={RefActive} gr={lv.GrDb:0.0} gateClosed={lv.GateClosed}");
                 foreach (var t in _tracked.Values)
                 {
@@ -351,23 +354,9 @@ namespace DuckMe
             // 1) niveaux de toutes les sessions, puis repérage des sessions loopback
             // Une session de référence qui ne fait que recopier le son des programmes duckés (ex. la copie
             // que Discord prend pour son annulation d'écho) ne doit jamais déclencher le ducking.
-            // Les programmes duckés (Spotify…) ne sont, eux, JAMAIS considérés comme des copies.
-            var duckSum = new Dictionary<string, float>();
-            foreach (var t in _tracked.Values)
-            {
-                ChannelPeaks(t, out var l, out var r);
-                t.PeakL = l; t.PeakR = r;
-                if (t.Dev != null && cfg.IsDucked(t.Exe))
-                    duckSum[t.Dev] = (duckSum.TryGetValue(t.Dev, out var sum) ? sum : 0) + Math.Max(l, r);
-            }
-            foreach (var t in _tracked.Values)
-            {
-                if (!cfg.IsRef(t.Exe)) continue;
-                float own = Math.Max(t.PeakL, t.PeakR);
-                float ducked0 = t.Dev != null && duckSum.TryGetValue(t.Dev, out var sum) ? sum : 0;
-                DetectLoopback(t, own, ducked0, dt);
-            }
-            foreach (var t in _tracked.Values) if (t.IsLoopback) _loopKeys[t.Key] = t.CopyDb;
+            // Pareil de l'autre côté : un programme ducké qui recopie le son de référence ou ta voix
+            // (ex. une appli qui enregistre le son du PC) ne doit pas faire monter Ext / Out.
+            // On ne compare jamais un côté qu'à l'AUTRE côté : Spotify ne peut donc pas être pris pour une copie.
 
             // micros / entrées audio de référence
             float micPk = 0;
@@ -378,16 +367,45 @@ namespace DuckMe
                 micPk = Math.Max(micPk, pk);
             }
 
+            var duckSum = new Dictionary<string, float>();
+            var refSum = new Dictionary<string, float>();
+            foreach (var t in _tracked.Values)
+            {
+                ChannelPeaks(t, out var l, out var r);
+                t.PeakL = l; t.PeakR = r;
+                if (t.Dev == null) continue;
+                if (cfg.IsRef(t.Exe)) { if (!t.IsLoopback) refSum[t.Dev] = (refSum.TryGetValue(t.Dev, out var a) ? a : 0) + Math.Max(l, r); }
+                else if (cfg.IsDucked(t.Exe)) duckSum[t.Dev] = (duckSum.TryGetValue(t.Dev, out var b) ? b : 0) + Math.Max(l, r);
+            }
+            foreach (var t in _tracked.Values)
+            {
+                bool isRef = cfg.IsRef(t.Exe);
+                if (!isRef && !cfg.IsDucked(t.Exe)) continue;
+                if (t.SideRef != isRef)
+                {
+                    // le programme a changé de côté : on oublie ce qu'on savait
+                    t.SideRef = isRef; t.IsLoopback = false; t.CopyDb = 0; t.VarD = 100; t.Samples = 0; t.LoopTime = 0;
+                    _loopKeys.Remove(t.Key);
+                }
+                float own = Math.Max(t.PeakL, t.PeakR);
+                float src = t.Dev == null ? 0
+                    : isRef ? (duckSum.TryGetValue(t.Dev, out var a) ? a : 0)
+                            : (refSum.TryGetValue(t.Dev, out var b) ? b : 0) + micPk;
+                DetectLoopback(t, own, src, dt);
+            }
+            foreach (var t in _tracked.Values) if (t.IsLoopback) _loopKeys[t.Key] = t.CopyDb;
+
             foreach (var t in _tracked.Values)
             {
                 float l = t.PeakL, r = t.PeakR;
-                if (t.IsLoopback && cfg.IsRef(t.Exe))
+                if (t.IsLoopback)
                 {
                     // Cette session contient une copie du son des programmes duckés (ex. Discord), mais peut AUSSI
                     // jouer du vrai son (les voix d'un appel). On ne garde que ce qui dépasse nettement la copie attendue.
                     double expected = ToDb((float)t.EnvO) + t.CopyDb;
                     if (ToDb(Math.Max(l, r)) < expected + 6) { l = 0; r = 0; }
                 }
+                t.EffL = l; t.EffR = r;
                 float m = Math.Max(l, r);
                 perExe[t.Exe] = perExe.TryGetValue(t.Exe, out var prev) ? Math.Max(prev, m) : m;
                 if (cfg.IsRef(t.Exe))
@@ -424,7 +442,7 @@ namespace DuckMe
             bool anyGateClosed = false, anyGateOpen = false;
             foreach (var t in ducked)
             {
-                float l = t.PeakL, r = t.PeakR;
+                float l = t.EffL, r = t.EffR;
                 ol = Math.Max(ol, l); orr = Math.Max(orr, r);
 
                 double g = GainFromGr(t.GrDb);
