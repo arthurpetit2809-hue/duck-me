@@ -1,0 +1,438 @@
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Text.Json;
+using System.Threading;
+using NAudio.CoreAudioApi;
+
+namespace DuckMe
+{
+    public sealed class EngineConfig
+    {
+        public bool Enabled;
+        public DuckMode Mode;
+        public SelectionMode RefMode;
+        public HashSet<string> RefSet;
+        public SelectionMode DuckSelMode;
+        public HashSet<string> DuckSet;
+        public double ThreshInt, ThreshExt;
+        public bool ExtEnabled;
+        public double Ratio;      // 0..1
+        public double AttackS, ReleaseS, ResumeS;
+
+        public static EngineConfig From(Preset p, bool enabled) => new EngineConfig
+        {
+            Enabled = enabled,
+            Mode = p.Mode,
+            RefMode = p.RefMode,
+            RefSet = new HashSet<string>(p.RefPrograms.Select(x => x.Exe.ToLowerInvariant())),
+            DuckSelMode = p.DuckSelMode,
+            DuckSet = new HashSet<string>(p.DuckPrograms.Select(x => x.Exe.ToLowerInvariant())),
+            ThreshInt = p.ThreshInt,
+            ThreshExt = p.ThreshExt,
+            ExtEnabled = p.ExtEnabled,
+            Ratio = Math.Clamp(p.Ratio / 100.0, 0, 1),
+            AttackS = Math.Max(0.02, p.AttackMs / 1000.0),
+            ReleaseS = Math.Max(0.02, p.ReleaseMs / 1000.0),
+            ResumeS = Math.Max(0.1, p.ResumeSec),
+        };
+
+        public bool IsRef(string exe)
+        {
+            if (exe == ProgramCatalog.SelfExe) return false;
+            bool inList = RefSet.Contains(exe);
+            return RefMode == SelectionMode.Only ? inList : !inList;
+        }
+
+        public bool IsDucked(string exe)
+        {
+            if (exe == ProgramCatalog.SelfExe) return false;
+            if (IsRef(exe)) return false;
+            bool inList = DuckSet.Contains(exe);
+            return DuckSelMode == SelectionMode.Only ? inList : !inList;
+        }
+    }
+
+    public sealed class Levels
+    {
+        public float RefL, RefR, ExtL, ExtR, OutL, OutR;
+        public double GrDb;          // >= 0 ; >= Engine.MuteDb => muet
+        public bool AnyDucked;       // au moins un programme ducké présent
+        public bool GateClosed;      // la porte Ext empêche le ducking
+        public bool RefActive;       // le son de référence dépasse le seuil
+        public bool Paused;          // mode pause : des lecteurs sont en pause par Duck Me
+    }
+
+    public sealed class SessionInfo
+    {
+        public string Exe;
+        public string Path;
+        public bool Playing;
+    }
+
+    public sealed class Engine : IDisposable
+    {
+        public const double MuteDb = 60.0;
+
+        [DllImport("winmm.dll")] static extern uint timeBeginPeriod(uint p);
+        [DllImport("winmm.dll")] static extern uint timeEndPeriod(uint p);
+
+        sealed class Tracked
+        {
+            public string Key;
+            public AudioSessionControl Ctl;
+            public int Pid;
+            public string Exe;
+            public string Path;
+            public float Base = -1;     // volume de l'utilisateur
+            public float LastSet = -1;  // dernier volume écrit par Duck Me (-1 = pas touché)
+            public double GrDb;
+            public double EnvDb = -90;  // niveau "avant ducking" lissé (pour la porte Ext)
+            public bool Seen;
+        }
+
+        volatile EngineConfig _cfg;
+        public volatile Levels Current = new Levels();
+        public volatile List<SessionInfo> Sessions = new();
+        public readonly ConcurrentDictionary<string, double> DuckedLevelsDb = new();
+        public volatile bool RefActive;
+
+        Thread _thread;
+        volatile bool _stop;
+        readonly Dictionary<string, Tracked> _tracked = new();
+        readonly Dictionary<string, MMDevice> _devices = new();
+        MMDeviceEnumerator _enum;
+        double _globalGr;
+
+        // Sauvegarde des volumes d'origine en cas de plantage
+        readonly string _restorePath = Path.Combine(SettingsStore.Dir, "restore.json");
+        Dictionary<string, float> _pendingRestore = new();
+        bool _restoreDirty;
+
+        public Engine(EngineConfig cfg)
+        {
+            _cfg = cfg;
+            try
+            {
+                if (File.Exists(_restorePath))
+                    _pendingRestore = JsonSerializer.Deserialize<Dictionary<string, float>>(File.ReadAllText(_restorePath)) ?? new();
+            }
+            catch { _pendingRestore = new(); }
+        }
+
+        public void SetConfig(EngineConfig cfg) => _cfg = cfg;
+
+        public void Start()
+        {
+            _thread = new Thread(Run) { IsBackground = true, Name = "DuckMeEngine", Priority = ThreadPriority.AboveNormal };
+            _thread.SetApartmentState(ApartmentState.MTA);
+            _thread.Start();
+        }
+
+        public void Dispose()
+        {
+            _stop = true;
+            _thread?.Join(2000);
+        }
+
+        static double ToDb(float lin) => lin <= 0.0000316f ? -90 : 20.0 * Math.Log10(lin);
+        static double DbToLin(double db) => Math.Pow(10, db / 20.0);
+        static double GainFromGr(double gr) => gr >= MuteDb - 0.5 ? 0.0 : DbToLin(-gr);
+
+        void Run()
+        {
+            timeBeginPeriod(1);
+            try
+            {
+                _enum = new MMDeviceEnumerator();
+                var sw = Stopwatch.StartNew();
+                double last = 0, lastRefresh = -10, lastDevices = -10;
+                bool wasEnabledDuck = false;
+                while (!_stop)
+                {
+                    double now = sw.Elapsed.TotalSeconds;
+                    double dt = Math.Clamp(now - last, 0.001, 0.1);
+                    last = now;
+                    try
+                    {
+                        if (now - lastDevices > 3) { RefreshDevices(); lastDevices = now; }
+                        if (now - lastRefresh > 0.5) { RefreshSessions(); lastRefresh = now; WriteDiag(); }
+                        var cfg = _cfg;
+                        bool duckActive = cfg.Enabled && cfg.Mode == DuckMode.Duck;
+                        if (wasEnabledDuck && !duckActive) RestoreAll();
+                        wasEnabledDuck = duckActive;
+                        Tick(cfg, dt, duckActive);
+                        if (_restoreDirty) SaveRestore();
+                    }
+                    catch (Exception ex)
+                    {
+                        Debug.WriteLine(ex);
+                        // une session a pu disparaître : on reconstruit tout au prochain tour
+                        lastRefresh = -10;
+                        lastDevices = -10;
+                        Thread.Sleep(50);
+                    }
+                    Thread.Sleep(10);
+                }
+                RestoreAll();
+                SaveRestore();
+            }
+            finally { timeEndPeriod(1); }
+        }
+
+        void RefreshDevices()
+        {
+            var ids = new HashSet<string>();
+            foreach (var d in _enum.EnumerateAudioEndPoints(DataFlow.Render, DeviceState.Active))
+            {
+                ids.Add(d.ID);
+                if (!_devices.ContainsKey(d.ID)) _devices[d.ID] = d;
+            }
+            foreach (var id in _devices.Keys.Where(k => !ids.Contains(k)).ToList()) _devices.Remove(id);
+        }
+
+        void RefreshSessions()
+        {
+            foreach (var t in _tracked.Values) t.Seen = false;
+            foreach (var dev in _devices.Values)
+            {
+                AudioSessionManager mgr;
+                try { mgr = dev.AudioSessionManager; mgr.RefreshSessions(); } catch { continue; }
+                var col = mgr.Sessions;
+                for (int i = 0; i < col.Count; i++)
+                {
+                    var s = col[i];
+                    try
+                    {
+                        if (s.State == NAudio.CoreAudioApi.Interfaces.AudioSessionState.AudioSessionStateExpired) continue;
+                        string key = s.GetSessionInstanceIdentifier;
+                        if (!_tracked.TryGetValue(key, out var t))
+                        {
+                            int pid = (int)s.GetProcessID;
+                            string path, exe;
+                            if (s.IsSystemSoundsSession) { path = ""; exe = ProgramCatalog.SystemExe; }
+                            else { path = ProcessUtil.GetPath(pid); exe = ProcessUtil.ExeKey(path); }
+                            t = new Tracked { Key = key, Pid = pid, Exe = exe, Path = path };
+                            _tracked[key] = t;
+                            // volume laissé bas par un plantage précédent ?
+                            if (_pendingRestore.TryGetValue(exe, out var vol))
+                            {
+                                try { s.SimpleAudioVolume.Volume = vol; } catch { }
+                                _pendingRestore.Remove(exe);
+                                _restoreDirty = true;
+                            }
+                        }
+                        t.Ctl = s;
+                        t.Seen = true;
+                    }
+                    catch { }
+                }
+            }
+            foreach (var k in _tracked.Where(kv => !kv.Value.Seen).Select(kv => kv.Key).ToList()) _tracked.Remove(k);
+
+            Sessions = _tracked.Values
+                .GroupBy(t => t.Exe)
+                .Select(g => new SessionInfo { Exe = g.Key, Path = g.First().Path, Playing = g.Any(x => SafePeak(x) > 0.0001f) })
+                .ToList();
+        }
+
+        // Diagnostic (développement) : si "diag.on" existe à côté de l'exe, écrit l'état dans diag.txt
+        static readonly string DiagFlag = Path.Combine(AppContext.BaseDirectory, "diag.on");
+        static readonly string DiagFile = Path.Combine(AppContext.BaseDirectory, "diag.txt");
+        void WriteDiag()
+        {
+            try
+            {
+                if (!File.Exists(DiagFlag)) return;
+                var cfg = _cfg;
+                var lv = Current;
+                var sb = new System.Text.StringBuilder();
+                sb.AppendLine($"{DateTime.Now:HH:mm:ss.fff} enabled={cfg.Enabled} mode={cfg.Mode} thrInt={cfg.ThreshInt} ratio={cfg.Ratio:0.00} refActive={RefActive} gr={lv.GrDb:0.0} gateClosed={lv.GateClosed}");
+                foreach (var t in _tracked.Values)
+                {
+                    float vol = -1; try { vol = t.Ctl.SimpleAudioVolume.Volume; } catch { }
+                    sb.AppendLine($"  {t.Exe,-34} ref={cfg.IsRef(t.Exe),-5} duck={cfg.IsDucked(t.Exe),-5} peak={SafePeak(t):0.000} vol={vol:0.000} base={t.Base:0.000} last={t.LastSet:0.000} gr={t.GrDb:0.0} env={t.EnvDb:0.0}");
+                }
+                File.WriteAllText(DiagFile, sb.ToString());
+            }
+            catch { }
+        }
+
+        static float SafePeak(Tracked t)
+        {
+            try { return t.Ctl.AudioMeterInformation.MasterPeakValue; } catch { return 0; }
+        }
+
+        static void ChannelPeaks(Tracked t, out float l, out float r)
+        {
+            l = r = 0;
+            try
+            {
+                var m = t.Ctl.AudioMeterInformation;
+                var pv = m.PeakValues;
+                int n = pv.Count;
+                if (n <= 0) { l = r = m.MasterPeakValue; return; }
+                l = pv[0];
+                r = n > 1 ? pv[1] : l;
+            }
+            catch { }
+        }
+
+        void Tick(EngineConfig cfg, double dt, bool duckActive)
+        {
+            float rl = 0, rr = 0, el = 0, er = 0, ol = 0, orr = 0;
+            var ducked = new List<Tracked>();
+            foreach (var t in _tracked.Values)
+            {
+                if (cfg.IsRef(t.Exe))
+                {
+                    ChannelPeaks(t, out var l, out var r);
+                    rl = Math.Max(rl, l); rr = Math.Max(rr, r);
+                }
+                else if (cfg.IsDucked(t.Exe)) ducked.Add(t);
+            }
+
+            double refDb = ToDb(Math.Max(rl, rr));
+            double over = refDb - cfg.ThreshInt;
+            bool refActive = over > 0;
+            RefActive = cfg.Enabled && refActive;
+
+            // Réduction cible : progressive, 100 % = muet
+            double target = 0;
+            if (refActive)
+            {
+                if (cfg.Ratio >= 0.999) target = MuteDb;
+                else target = Math.Min(MuteDb, over * cfg.Ratio / (1.0 - cfg.Ratio));
+            }
+            if (!duckActive) target = 0;
+
+            double aCoef = Math.Exp(-dt / cfg.AttackS);
+            double rCoef = Math.Exp(-dt / cfg.ReleaseS);
+            _globalGr = Smooth(_globalGr, target, aCoef, rCoef);
+
+            double maxGr = 0;
+            bool anyGateClosed = false, anyGateOpen = false;
+            foreach (var t in ducked)
+            {
+                ChannelPeaks(t, out var l, out var r);
+                ol = Math.Max(ol, l); orr = Math.Max(orr, r);
+
+                double g = GainFromGr(t.GrDb);
+                // niveau avant ducking (le vumètre Windows mesure après le volume de l'appli)
+                float pl = l, pr = r;
+                if (g > 0.02) { pl = (float)Math.Min(1, l / g); pr = (float)Math.Min(1, r / g); }
+                else { pl = pr = (float)DbToLin(t.EnvDb); }
+                el = Math.Max(el, pl); er = Math.Max(er, pr);
+
+                double preDb = ToDb(Math.Max(pl, pr));
+                if (g > 0.02)
+                    t.EnvDb = preDb > t.EnvDb ? preDb : Math.Max(preDb, t.EnvDb - 20.0 * dt);
+                DuckedLevelsDb[t.Exe] = t.EnvDb;
+
+                bool gateOpen = !cfg.ExtEnabled || t.EnvDb >= cfg.ThreshExt;
+                if (t.EnvDb > -80) { if (gateOpen) anyGateOpen = true; else anyGateClosed = true; }
+
+                double tt = gateOpen ? target : 0;
+                t.GrDb = Smooth(t.GrDb, tt, aCoef, rCoef);
+                if (t.GrDb < 0.01 && tt == 0) t.GrDb = 0;
+                maxGr = Math.Max(maxGr, t.GrDb);
+
+                if (duckActive) ApplyVolume(t);
+            }
+
+            Current = new Levels
+            {
+                RefL = rl, RefR = rr,
+                ExtL = el, ExtR = er,
+                OutL = ol, OutR = orr,
+                GrDb = ducked.Count > 0 ? maxGr : _globalGr,
+                AnyDucked = ducked.Count > 0,
+                GateClosed = cfg.ExtEnabled && refActive && anyGateClosed && !anyGateOpen,
+                RefActive = refActive,
+                Paused = MediaController.HasPausedSessions,
+            };
+        }
+
+        static double Smooth(double cur, double target, double aCoef, double rCoef)
+        {
+            double c = target > cur ? aCoef : rCoef;
+            return target + (cur - target) * c;
+        }
+
+        void ApplyVolume(Tracked t)
+        {
+            var vol = t.Ctl.SimpleAudioVolume;
+            float v = vol.Volume;
+            double g = GainFromGr(t.GrDb);
+
+            if (t.LastSet < 0)
+            {
+                if (t.GrDb <= 0.01) return;          // rien à faire, on ne touche pas
+                t.Base = v;
+                MarkTouched(t.Exe, v);
+            }
+            else if (Math.Abs(v - t.LastSet) > 0.004)
+            {
+                // l'utilisateur a bougé le volume de l'appli pendant le ducking
+                double gPrev = GainFromGr(t.GrDb);
+                if (gPrev > 0.05) { t.Base = (float)Math.Clamp(v / gPrev, 0, 1); MarkTouched(t.Exe, t.Base); }
+            }
+
+            if (t.GrDb <= 0.01)
+            {
+                // retour à la normale
+                if (Math.Abs(v - t.Base) > 0.0005) vol.Volume = t.Base;
+                t.LastSet = -1;
+                MarkUntouched(t.Exe);
+                return;
+            }
+
+            float nv = (float)Math.Clamp(t.Base * g, 0, 1);
+            if (Math.Abs(nv - v) > 0.0005) vol.Volume = nv;
+            t.LastSet = nv;
+        }
+
+        void RestoreAll()
+        {
+            foreach (var t in _tracked.Values)
+            {
+                if (t.LastSet >= 0 && t.Base >= 0)
+                {
+                    try { t.Ctl.SimpleAudioVolume.Volume = t.Base; } catch { }
+                    MarkUntouched(t.Exe);
+                }
+                t.LastSet = -1;
+                t.GrDb = 0;
+            }
+            _globalGr = 0;
+        }
+
+        readonly Dictionary<string, float> _touched = new();
+        void MarkTouched(string exe, float baseVol)
+        {
+            if (!_touched.TryGetValue(exe, out var b) || Math.Abs(b - baseVol) > 0.001) { _touched[exe] = baseVol; _restoreDirty = true; }
+        }
+        void MarkUntouched(string exe)
+        {
+            if (_touched.Remove(exe)) _restoreDirty = true;
+        }
+
+        void SaveRestore()
+        {
+            _restoreDirty = false;
+            try
+            {
+                var all = new Dictionary<string, float>(_pendingRestore);
+                foreach (var kv in _touched) all[kv.Key] = kv.Value;
+                Directory.CreateDirectory(SettingsStore.Dir);
+                if (all.Count == 0) { if (File.Exists(_restorePath)) File.Delete(_restorePath); }
+                else File.WriteAllText(_restorePath, JsonSerializer.Serialize(all));
+            }
+            catch { }
+        }
+    }
+}
