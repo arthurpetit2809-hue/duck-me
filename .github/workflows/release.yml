@@ -26,7 +26,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           [xml]$p = Get-Content src/DuckMe/DuckMe.csproj
-          $ver = ($p.Project.PropertyGroup | ForEach-Object { $_.Version } | Where-Object { $_ })[0]
+          $ver = @($p.Project.PropertyGroup | ForEach-Object { $_.Version } | Where-Object { $_ })[0]
           echo "VERSION=$ver" >> $env:GITHUB_ENV
           gh release view "v$ver" --repo ${{ github.repository }} *> $null
           if ($LASTEXITCODE -eq 0) { echo "skip=true" >> $env:GITHUB_OUTPUT; Write-Host "v$ver existe deja : rien a publier" }
