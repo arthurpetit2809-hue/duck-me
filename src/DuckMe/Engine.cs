@@ -105,6 +105,7 @@ namespace DuckMe
             public float Base = -1;     // volume de l'utilisateur
             public float LastSet = -1;  // dernier volume écrit par Duck Me (-1 = pas touché)
             public double GrDb;
+            public double G1 = 1, G2 = 1, G3 = 1, G4 = 1;   // volumes de ducking appliqués aux 4 derniers tours
             public readonly GrRamp Ramp = new();
             public double EnvDb = -90;  // niveau "avant ducking" lissé (pour la porte Ext)
             public bool Seen;
@@ -424,14 +425,19 @@ namespace DuckMe
                 ol = Math.Max(ol, l); orr = Math.Max(orr, r);
 
                 double g = GainFromGr(t.GrDb);
-                // niveau avant ducking (le vumètre Windows mesure après le volume de l'appli)
+                // Niveau AVANT ducking : le vumètre de Windows mesure après le volume de l'appli, avec ~10-40 ms
+                // de retard. On divise donc par le plus fort des volumes appliqués récemment : sinon, au moment où
+                // le ducking démarre, le son mesuré (encore au volume d'avant) est divisé par le nouveau volume
+                // et Ext fait un faux pic, comme si le son de référence passait dedans.
+                double gRef = Math.Max(g, Math.Max(Math.Max(t.G1, t.G2), Math.Max(t.G3, t.G4)));
+                t.G4 = t.G3; t.G3 = t.G2; t.G2 = t.G1; t.G1 = g;
                 float pl = l, pr = r;
-                if (g > 0.02) { pl = (float)Math.Min(1, l / g); pr = (float)Math.Min(1, r / g); }
+                if (gRef > 0.02) { pl = (float)Math.Min(1, l / gRef); pr = (float)Math.Min(1, r / gRef); }
                 else { pl = pr = (float)DbToLin(t.EnvDb); }
                 el = Math.Max(el, pl); er = Math.Max(er, pr);
 
                 double preDb = ToDb(Math.Max(pl, pr));
-                if (g > 0.02)
+                if (gRef > 0.02)
                     t.EnvDb = preDb > t.EnvDb ? preDb : Math.Max(preDb, t.EnvDb - 20.0 * dt);
                 DuckedLevelsDb[t.Exe] = t.EnvDb;
 
