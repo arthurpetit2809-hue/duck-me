@@ -1,0 +1,41 @@
+name: Release
+
+# Publie une nouvelle version : il suffit de pousser un tag "vX.Y.Z".
+# GitHub compile Duck Me, l'empaquette avec Velopack et crée la Release
+# (c'est là que le logiciel installé va chercher ses mises à jour).
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Version
+        shell: pwsh
+        run: echo "VERSION=$($env:GITHUB_REF_NAME.TrimStart('v'))" >> $env:GITHUB_ENV
+
+      - name: Compiler
+        run: dotnet publish src/DuckMe/DuckMe.csproj -c Release -r win-x64 --self-contained true -p:Version=${{ env.VERSION }} -o publish
+
+      - name: Installer vpk
+        run: dotnet tool install -g vpk --version 1.2.161
+
+      - name: Récupérer la version précédente (mises à jour delta)
+        continue-on-error: true
+        run: vpk download github --repoUrl https://github.com/${{ github.repository }} --token ${{ secrets.GITHUB_TOKEN }} -o releases
+
+      - name: Empaqueter
+        run: vpk pack -u DuckMe -v ${{ env.VERSION }} -r win-x64 -p publish -e DuckMe.exe -o releases --packTitle "Duck Me" --packAuthors VILDO -i src/DuckMe/Assets/duckme.ico
+
+      - name: Publier la Release
+        run: vpk upload github --repoUrl https://github.com/${{ github.repository }} --token ${{ secrets.GITHUB_TOKEN }} -o releases --publish --releaseName "Duck Me ${{ env.VERSION }}" --tag v${{ env.VERSION }}
