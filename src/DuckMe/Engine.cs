@@ -114,7 +114,8 @@ namespace DuckMe
             // Détection des sessions « loopback » (une appli qui ENREGISTRE le son du PC, ex. l'annulation
             // d'écho de Discord) : Windows les range avec les sessions de lecture, et leur vumètre recopie
             // le mélange de toutes les applis. On les repère parce que leur niveau suit exactement celui des autres.
-            public bool IsLoopback;
+            public bool IsLoopback;     // la session contient une copie du son des autres
+            public double CopyDb;       // niveau de cette copie par rapport au son des programmes duckés (dB)
             public double Env, EnvO, MeanD, VarD = 100, MeanO, VarO, Samples, LoopTime, RealTime, IndepTime;
         }
 
@@ -127,7 +128,7 @@ namespace DuckMe
         Thread _thread;
         volatile bool _stop;
         readonly Dictionary<string, Tracked> _tracked = new();
-        readonly HashSet<string> _loopKeys = new();   // sessions loopback déjà reconnues (survit à leur recréation)
+        readonly Dictionary<string, double> _loopKeys = new();   // sessions qui contiennent une copie -> écart de niveau de la copie (dB)
         readonly Dictionary<string, MicTap> _mics = new();
         readonly Dictionary<string, MMDevice> _devices = new();
         MMDeviceEnumerator _enum;
@@ -245,7 +246,7 @@ namespace DuckMe
                             string path, exe;
                             if (s.IsSystemSoundsSession) { path = ""; exe = ProgramCatalog.SystemExe; }
                             else { path = ProcessUtil.GetPath(pid); exe = ProcessUtil.ExeKey(path); }
-                            t = new Tracked { Key = key, Pid = pid, Exe = exe, Path = path, IsLoopback = _loopKeys.Contains(key) };
+                            t = new Tracked { Key = key, Pid = pid, Exe = exe, Path = path, IsLoopback = _loopKeys.ContainsKey(key), CopyDb = _loopKeys.TryGetValue(key, out var cdb) ? cdb : 0 };
                             _tracked[key] = t;
                             // volume laissé bas par un plantage précédent ?
                             if (_pendingRestore.TryGetValue(exe, out var vol))
@@ -290,7 +291,7 @@ namespace DuckMe
                 foreach (var t in _tracked.Values)
                 {
                     float vol = -1; try { vol = t.Ctl.SimpleAudioVolume.Volume; } catch { }
-                    sb.AppendLine($"  {t.Exe,-34} ref={cfg.IsRef(t.Exe),-5} duck={cfg.IsDucked(t.Exe),-5} loop={t.IsLoopback,-5} peak={SafePeak(t):0.000} vol={vol:0.000} gr={t.GrDb:0.0} meanD={t.MeanD:0.0} varD={t.VarD:0.0} varO={t.VarO:0.0} key={t.Key}");
+                    sb.AppendLine($"  {t.Exe,-34} ref={cfg.IsRef(t.Exe),-5} duck={cfg.IsDucked(t.Exe),-5} loop={t.IsLoopback,-5} copy={t.CopyDb:0.0} peak={SafePeak(t):0.000} vol={vol:0.000} gr={t.GrDb:0.0} meanD={t.MeanD:0.0} varD={t.VarD:0.0} varO={t.VarO:0.0} key={t.Key}");
                 }
                 File.WriteAllText(DiagFile, sb.ToString());
             }
@@ -363,9 +364,7 @@ namespace DuckMe
                 float ducked0 = t.Dev != null && duckSum.TryGetValue(t.Dev, out var sum) ? sum : 0;
                 DetectLoopback(t, own, ducked0, dt);
             }
-            foreach (var k in _loopKeysAdd) _loopKeys.Add(k);
-            foreach (var k in _loopKeysRemove) _loopKeys.Remove(k);
-            _loopKeysAdd.Clear(); _loopKeysRemove.Clear();
+            foreach (var t in _tracked.Values) if (t.IsLoopback) _loopKeys[t.Key] = t.CopyDb;
 
             // micros / entrées audio de référence
             float micPk = 0;
@@ -378,12 +377,14 @@ namespace DuckMe
 
             foreach (var t in _tracked.Values)
             {
+                float l = t.PeakL, r = t.PeakR;
                 if (t.IsLoopback && cfg.IsRef(t.Exe))
                 {
-                    if (t.LastSet >= 0) { try { t.Ctl.SimpleAudioVolume.Volume = t.Base; } catch { } t.LastSet = -1; t.GrDb = 0; MarkUntouched(t.Exe); }
-                    continue;
+                    // Cette session contient une copie du son des programmes duckés (ex. Discord), mais peut AUSSI
+                    // jouer du vrai son (les voix d'un appel). On ne garde que ce qui dépasse nettement la copie attendue.
+                    double expected = ToDb((float)t.EnvO) + t.CopyDb;
+                    if (ToDb(Math.Max(l, r)) < expected + 6) { l = 0; r = 0; }
                 }
-                float l = t.PeakL, r = t.PeakR;
                 float m = Math.Max(l, r);
                 perExe[t.Exe] = perExe.TryGetValue(t.Exe, out var prev) ? Math.Max(prev, m) : m;
                 if (cfg.IsRef(t.Exe))
@@ -483,7 +484,8 @@ namespace DuckMe
                 if (follows)
                 {
                     t.LoopTime += dt;
-                    if (t.LoopTime > 0.5 && !t.IsLoopback) { t.IsLoopback = true; _loopKeysAdd.Add(t.Key); }
+                    if (t.LoopTime > 0.5 && !t.IsLoopback) { t.IsLoopback = true; t.CopyDb = t.MeanD; }
+                    else if (t.IsLoopback) t.CopyDb += (t.MeanD - t.CopyDb) * Math.Min(1, dt * 0.5);   // suit doucement l'écart
                 }
                 else t.LoopTime = 0;
             }
