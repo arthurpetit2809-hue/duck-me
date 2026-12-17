@@ -339,19 +339,23 @@ namespace DuckMe
             var perExe = new Dictionary<string, float>();
 
             // 1) niveaux de toutes les sessions, puis repérage des sessions loopback
-            var devSum = new Dictionary<string, float>();
+            // Une session de référence qui ne fait que recopier le son des programmes duckés (ex. la copie
+            // que Discord prend pour son annulation d'écho) ne doit jamais déclencher le ducking.
+            // Les programmes duckés (Spotify…) ne sont, eux, JAMAIS considérés comme des copies.
+            var duckSum = new Dictionary<string, float>();
             foreach (var t in _tracked.Values)
             {
                 ChannelPeaks(t, out var l, out var r);
                 t.PeakL = l; t.PeakR = r;
-                if (!t.IsLoopback && t.Dev != null)
-                    devSum[t.Dev] = (devSum.TryGetValue(t.Dev, out var sum) ? sum : 0) + Math.Max(l, r);
+                if (t.Dev != null && cfg.IsDucked(t.Exe))
+                    duckSum[t.Dev] = (duckSum.TryGetValue(t.Dev, out var sum) ? sum : 0) + Math.Max(l, r);
             }
             foreach (var t in _tracked.Values)
             {
+                if (!cfg.IsRef(t.Exe)) continue;
                 float own = Math.Max(t.PeakL, t.PeakR);
-                float others = (t.Dev != null && devSum.TryGetValue(t.Dev, out var sum) ? sum : 0) - (t.IsLoopback ? 0 : own);
-                DetectLoopback(t, own, Math.Max(0, others), dt);
+                float ducked0 = t.Dev != null && duckSum.TryGetValue(t.Dev, out var sum) ? sum : 0;
+                DetectLoopback(t, own, ducked0, dt);
             }
             foreach (var k in _loopKeysAdd) _loopKeys.Add(k);
             foreach (var k in _loopKeysRemove) _loopKeys.Remove(k);
@@ -368,7 +372,7 @@ namespace DuckMe
 
             foreach (var t in _tracked.Values)
             {
-                if (t.IsLoopback)
+                if (t.IsLoopback && cfg.IsRef(t.Exe))
                 {
                     if (t.LastSet >= 0) { try { t.Ctl.SimpleAudioVolume.Volume = t.Base; } catch { } t.LastSet = -1; t.GrDb = 0; MarkUntouched(t.Exe); }
                     continue;
@@ -455,14 +459,6 @@ namespace DuckMe
             t.Env = own > t.Env ? t.Env + (own - t.Env) * att : Math.Max(own, t.Env * rel);
             t.EnvO = others > t.EnvO ? t.EnvO + (others - t.EnvO) * att : Math.Max(others, t.EnvO * rel);
             double sDb = ToDb((float)t.Env), oDb = ToDb((float)t.EnvO);
-
-            // du son alors que tout le reste est silencieux : c'est une vraie lecture
-            if (sDb > -50 && oDb < -70)
-            {
-                t.RealTime += dt;
-                if (t.RealTime > 0.3) { t.IsLoopback = false; t.LoopTime = 0; t.VarD = 100; t.Samples = 0; _loopKeysRemove.Add(t.Key); }
-            }
-            else t.RealTime = 0;
 
             if (sDb > -65 && oDb > -55)
             {
