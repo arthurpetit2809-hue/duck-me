@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Xml.Linq;
 using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Media;
@@ -18,9 +19,11 @@ namespace DuckMe
         public string Path { get; set; }
         public bool Playing { get; set; }
         public bool Running { get; set; }
+        public string IconPath { get; set; }
+        public string AppFamily { get; set; }
         public ImageSource Icon { get; set; }
         public string Initial => string.IsNullOrEmpty(Name) ? "?" : Name.Substring(0, 1).ToUpperInvariant();
-        public ProgramRef ToRef() => new ProgramRef { Name = Name, Exe = Exe, Path = Path };
+        public ProgramRef ToRef() => new ProgramRef { Name = Name, Exe = Exe, Path = Path, IconPath = IconPath, AppFamily = AppFamily };
     }
 
     public static class ProgramCatalog
@@ -34,7 +37,7 @@ namespace DuckMe
         {
             var map = new Dictionary<string, CatalogEntry>(StringComparer.OrdinalIgnoreCase);
 
-            void Add(string name, string path, bool running = false, bool playing = false)
+            void Add(string name, string path, bool running = false, bool playing = false, string iconPath = null, string family = null)
             {
                 var exe = ProcessUtil.ExeKey(path);
                 if (string.IsNullOrEmpty(exe) || exe == SelfExe) return;
@@ -45,6 +48,9 @@ namespace DuckMe
                 }
                 e.Running |= running;
                 e.Playing |= playing;
+                e.IconPath ??= iconPath;
+                e.AppFamily ??= family;
+                if (family != null && !string.IsNullOrEmpty(name)) e.Name = name;
                 if (string.IsNullOrEmpty(e.Path) || !File.Exists(e.Path)) e.Path = path;
             }
 
@@ -91,7 +97,10 @@ namespace DuckMe
             }
             catch { }
 
-            // 3) programmes ouverts (avec une fenêtre)
+            // 3) applis du Microsoft Store (Lecteur multimédia, Spotify version Store…)
+            try { AddStoreApps(Add); } catch { }
+
+            // 4) programmes ouverts (avec une fenêtre)
             foreach (var p in Process.GetProcesses())
             {
                 try
@@ -115,6 +124,52 @@ namespace DuckMe
             return list;
         }
 
+        static void AddStoreApps(Action<string, string, bool, bool, string, string> add)
+        {
+            var pm = new Windows.Management.Deployment.PackageManager();
+            foreach (var pkg in pm.FindPackagesForUser(string.Empty))
+            {
+                try
+                {
+                    if (pkg.IsFramework || pkg.IsResourcePackage || pkg.IsBundle) continue;
+                    var loc = pkg.InstalledLocation?.Path;
+                    if (string.IsNullOrEmpty(loc)) continue;
+                    var manifest = System.IO.Path.Combine(loc, "AppxManifest.xml");
+                    if (!File.Exists(manifest)) continue;
+                    var doc = XDocument.Load(manifest);
+                    foreach (var app in doc.Descendants().Where(e => e.Name.LocalName == "Application"))
+                    {
+                        var exeRel = (string)app.Attribute("Executable");
+                        if (string.IsNullOrEmpty(exeRel) || !exeRel.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) continue;
+                        var ve = app.Descendants().FirstOrDefault(e => e.Name.LocalName == "VisualElements");
+                        if (ve != null && string.Equals((string)ve.Attribute("AppListEntry"), "none", StringComparison.OrdinalIgnoreCase)) continue;
+                        string name = null;
+                        try { name = pkg.DisplayName; } catch { }
+                        if (string.IsNullOrWhiteSpace(name) || name.StartsWith("ms-resource", StringComparison.OrdinalIgnoreCase)) continue;
+                        var logoRel = (string)ve?.Attribute("Square150x150Logo") ?? (string)ve?.Attribute("Square44x44Logo");
+                        var logo = FindLogo(loc, logoRel);
+                        if (logo == null) { try { logo = pkg.Logo?.LocalPath; } catch { } }
+                        add(name, System.IO.Path.Combine(loc, exeRel), false, false, logo, pkg.Id.FamilyName);
+                    }
+                }
+                catch { }
+            }
+        }
+
+        /// <summary>Les logos Store existent en plusieurs tailles (Logo.scale-200.png…) : on prend le plus gros.</summary>
+        static string FindLogo(string root, string rel)
+        {
+            if (string.IsNullOrEmpty(rel)) return null;
+            var full = System.IO.Path.Combine(root, rel);
+            var dir = System.IO.Path.GetDirectoryName(full);
+            var stem = System.IO.Path.GetFileNameWithoutExtension(full);
+            if (!Directory.Exists(dir)) return null;
+            return Directory.GetFiles(dir, stem + "*.png")
+                .Where(f => !f.Contains("contrast-", StringComparison.OrdinalIgnoreCase))
+                .OrderByDescending(f => new FileInfo(f).Length)
+                .FirstOrDefault();
+        }
+
         public static CatalogEntry FromFile(string path) => new CatalogEntry
         {
             Name = ProcessUtil.FriendlyName(path),
@@ -125,9 +180,26 @@ namespace DuckMe
         // ------------------------------------------------------------ icônes
         static readonly ConcurrentDictionary<string, ImageSource> _icons = new(StringComparer.OrdinalIgnoreCase);
 
-        public static ImageSource GetIcon(string path, string exe = null)
+        public static ImageSource GetIcon(string path, string exe = null, string iconPath = null)
         {
             if (exe == SystemExe) return SystemIcon();
+            if (!string.IsNullOrEmpty(iconPath) && File.Exists(iconPath))
+            {
+                if (_icons.TryGetValue(iconPath, out var png)) return png;
+                try
+                {
+                    var bi = new BitmapImage();
+                    bi.BeginInit();
+                    bi.UriSource = new Uri(iconPath);
+                    bi.CacheOption = BitmapCacheOption.OnLoad;
+                    bi.DecodePixelWidth = 128;
+                    bi.EndInit();
+                    bi.Freeze();
+                    _icons[iconPath] = bi;
+                    return bi;
+                }
+                catch { }
+            }
             if (string.IsNullOrEmpty(path) || !File.Exists(path))
             {
                 path = GuessPath(exe);

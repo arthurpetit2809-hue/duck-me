@@ -128,7 +128,7 @@ namespace DuckMe
             _all = await Task.Run(() =>
             {
                 var l = ProgramCatalog.Build(sessions).Where(e => !_exclude.Contains(e.Exe)).ToList();
-                foreach (var e in l) e.Icon = ProgramCatalog.GetIcon(e.Path, e.Exe);
+                foreach (var e in l) e.Icon = ProgramCatalog.GetIcon(e.Path, e.Exe, e.IconPath);
                 return l;
             });
             _status.Text = "";

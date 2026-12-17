@@ -23,6 +23,7 @@ namespace DuckMe
         public bool ExtEnabled;
         public double Ratio;      // 0..1
         public double AttackS, ReleaseS, ResumeS;
+        public Dictionary<string, string> FamilyToExe = new();
 
         public static EngineConfig From(Preset p, bool enabled) => new EngineConfig
         {
@@ -39,6 +40,10 @@ namespace DuckMe
             AttackS = Math.Max(0.02, p.AttackMs / 1000.0),
             ReleaseS = Math.Max(0.02, p.ReleaseMs / 1000.0),
             ResumeS = Math.Max(0.1, p.ResumeSec),
+            FamilyToExe = p.RefPrograms.Concat(p.DuckPrograms)
+                .Where(x => !string.IsNullOrEmpty(x.AppFamily))
+                .GroupBy(x => x.AppFamily.ToLowerInvariant())
+                .ToDictionary(g => g.Key, g => g.First().Exe.ToLowerInvariant()),
         };
 
         public bool IsRef(string exe)

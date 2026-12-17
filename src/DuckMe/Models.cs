@@ -16,8 +16,12 @@ namespace DuckMe
         /// <summary>Nom du fichier exe en minuscules (ex. "spotify.exe"), ou "#system" pour les sons système.</summary>
         public string Exe { get; set; } = "";
         public string Path { get; set; } = "";
+        /// <summary>Icône (png) pour les applis du Microsoft Store.</summary>
+        public string IconPath { get; set; }
+        /// <summary>Nom de famille du paquet Store (ex. Microsoft.ZuneMusic_8wekyb3d8bbwe), pour le mode Pause.</summary>
+        public string AppFamily { get; set; }
 
-        public ProgramRef Clone() => new ProgramRef { Name = Name, Exe = Exe, Path = Path };
+        public ProgramRef Clone() => new ProgramRef { Name = Name, Exe = Exe, Path = Path, IconPath = IconPath, AppFamily = AppFamily };
     }
 
     public class Preset

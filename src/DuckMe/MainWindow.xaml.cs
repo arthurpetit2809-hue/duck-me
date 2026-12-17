@@ -205,7 +205,7 @@ namespace DuckMe
             Ref = p,
             IsRefSide = refSide,
             IsLocked = locked,
-            Icon = ProgramCatalog.GetIcon(p.Path, p.Exe),
+            Icon = ProgramCatalog.GetIcon(p.Path, p.Exe, p.IconPath),
             Initial = string.IsNullOrEmpty(p.Name) ? "?" : p.Name.Substring(0, 1).ToUpperInvariant(),
             Tip = locked ? string.Format(Loc.T("TipLocked"), p.Name)
                 : p.Exe == ProgramCatalog.SystemExe ? Loc.T("SystemSounds") : p.Name,

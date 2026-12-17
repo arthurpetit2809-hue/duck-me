@@ -109,6 +109,9 @@ namespace DuckMe
         {
             var a = aumid.ToLowerInvariant();
             if (a.EndsWith(".exe")) return System.IO.Path.GetFileName(a);
+            var fam = a.Split('!')[0];
+            if (cfg.FamilyToExe.TryGetValue(fam, out var famExe)) return famExe;
+            if (fam.StartsWith("microsoft.zunemusic")) return "microsoft.media.player.exe";
             var candidates = new HashSet<string>(cfg.RefSet.Concat(cfg.DuckSet));
             foreach (var s in _engine.Sessions) candidates.Add(s.Exe);
             string best = null;
