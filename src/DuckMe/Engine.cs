@@ -100,6 +100,13 @@ namespace DuckMe
             public double EnvDb = -90;  // niveau "avant ducking" lissé (pour la porte Ext)
             public bool Seen;
             public float PeakL, PeakR;
+            public string Dev;
+
+            // Détection des sessions « loopback » (une appli qui ENREGISTRE le son du PC, ex. l'annulation
+            // d'écho de Discord) : Windows les range avec les sessions de lecture, et leur vumètre recopie
+            // le mélange de toutes les applis. On les repère parce que leur niveau suit exactement celui des autres.
+            public bool IsLoopback;
+            public double Env, EnvO, MeanD, VarD = 100, MeanO, VarO, Samples, LoopTime, RealTime, IndepTime;
         }
 
         volatile EngineConfig _cfg;
@@ -234,6 +241,7 @@ namespace DuckMe
                             }
                         }
                         t.Ctl = s;
+                        t.Dev = dev.ID;
                         t.Seen = true;
                     }
                     catch { }
@@ -248,13 +256,18 @@ namespace DuckMe
         }
 
         // Diagnostic (développement) : si "diag.on" existe à côté de l'exe, écrit l'état dans diag.txt
-        static readonly string DiagFlag = Path.Combine(AppContext.BaseDirectory, "diag.on");
-        static readonly string DiagFile = Path.Combine(AppContext.BaseDirectory, "diag.txt");
+        static readonly string[] DiagDirs =
+        {
+            AppContext.BaseDirectory,
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "_Claude", "DuckMe", ".atelier"),
+        };
         void WriteDiag()
         {
             try
             {
-                if (!File.Exists(DiagFlag)) return;
+                var dir = DiagDirs.FirstOrDefault(d => File.Exists(Path.Combine(d, "diag.on")));
+                if (dir == null) return;
+                var DiagFile = Path.Combine(dir, "diag.txt");
                 var cfg = _cfg;
                 var lv = Current;
                 var sb = new System.Text.StringBuilder();
@@ -262,7 +275,7 @@ namespace DuckMe
                 foreach (var t in _tracked.Values)
                 {
                     float vol = -1; try { vol = t.Ctl.SimpleAudioVolume.Volume; } catch { }
-                    sb.AppendLine($"  {t.Exe,-34} ref={cfg.IsRef(t.Exe),-5} duck={cfg.IsDucked(t.Exe),-5} peak={SafePeak(t):0.000} vol={vol:0.000} base={t.Base:0.000} last={t.LastSet:0.000} gr={t.GrDb:0.0} env={t.EnvDb:0.0}");
+                    sb.AppendLine($"  {t.Exe,-34} ref={cfg.IsRef(t.Exe),-5} duck={cfg.IsDucked(t.Exe),-5} loop={t.IsLoopback,-5} peak={SafePeak(t):0.000} vol={vol:0.000} gr={t.GrDb:0.0} meanD={t.MeanD:0.0} varD={t.VarD:0.0} varO={t.VarO:0.0} key={t.Key}");
                 }
                 File.WriteAllText(DiagFile, sb.ToString());
             }
@@ -294,10 +307,31 @@ namespace DuckMe
             float rl = 0, rr = 0, el = 0, er = 0, ol = 0, orr = 0;
             var ducked = new List<Tracked>();
             var perExe = new Dictionary<string, float>();
+
+            // 1) niveaux de toutes les sessions, puis repérage des sessions loopback
+            var devSum = new Dictionary<string, float>();
             foreach (var t in _tracked.Values)
             {
                 ChannelPeaks(t, out var l, out var r);
                 t.PeakL = l; t.PeakR = r;
+                if (!t.IsLoopback && t.Dev != null)
+                    devSum[t.Dev] = (devSum.TryGetValue(t.Dev, out var sum) ? sum : 0) + Math.Max(l, r);
+            }
+            foreach (var t in _tracked.Values)
+            {
+                float own = Math.Max(t.PeakL, t.PeakR);
+                float others = (t.Dev != null && devSum.TryGetValue(t.Dev, out var sum) ? sum : 0) - (t.IsLoopback ? 0 : own);
+                DetectLoopback(t, own, Math.Max(0, others), dt);
+            }
+
+            foreach (var t in _tracked.Values)
+            {
+                if (t.IsLoopback)
+                {
+                    if (t.LastSet >= 0) { try { t.Ctl.SimpleAudioVolume.Volume = t.Base; } catch { } t.LastSet = -1; t.GrDb = 0; MarkUntouched(t.Exe); }
+                    continue;
+                }
+                float l = t.PeakL, r = t.PeakR;
                 float m = Math.Max(l, r);
                 perExe[t.Exe] = perExe.TryGetValue(t.Exe, out var prev) ? Math.Max(prev, m) : m;
                 if (cfg.IsRef(t.Exe))
@@ -367,6 +401,50 @@ namespace DuckMe
                 RefActive = refActive,
                 Paused = MediaController.HasPausedSessions,
             };
+        }
+
+        static void DetectLoopback(Tracked t, float own, float others, double dt)
+        {
+            double att = 1 - Math.Exp(-dt / 0.03), rel = Math.Exp(-dt / 0.4);
+            t.Env = own > t.Env ? t.Env + (own - t.Env) * att : Math.Max(own, t.Env * rel);
+            t.EnvO = others > t.EnvO ? t.EnvO + (others - t.EnvO) * att : Math.Max(others, t.EnvO * rel);
+            double sDb = ToDb((float)t.Env), oDb = ToDb((float)t.EnvO);
+
+            // du son alors que tout le reste est silencieux : c'est une vraie lecture
+            if (sDb > -50 && oDb < -70)
+            {
+                t.RealTime += dt;
+                if (t.RealTime > 0.3) { t.IsLoopback = false; t.LoopTime = 0; t.VarD = 100; t.Samples = 0; }
+            }
+            else t.RealTime = 0;
+
+            if (sDb > -65 && oDb > -55)
+            {
+                double a = 1 - Math.Exp(-dt / 1.5);
+                double d = sDb - oDb;
+                t.MeanD += a * (d - t.MeanD);
+                t.VarD += a * ((d - t.MeanD) * (d - t.MeanD) - t.VarD);
+                t.MeanO += a * (oDb - t.MeanO);
+                t.VarO += a * ((oDb - t.MeanO) * (oDb - t.MeanO) - t.VarO);
+                t.Samples += dt;
+
+                bool follows = t.Samples > 1.5 && t.VarO > 3 && t.VarD < 6 && t.VarD < 0.3 * t.VarO;
+                if (follows)
+                {
+                    t.LoopTime += dt; t.IndepTime = 0;
+                    if (t.LoopTime > 1.0) t.IsLoopback = true;
+                }
+                else
+                {
+                    t.LoopTime = 0;
+                    if (t.IsLoopback && t.VarD > 0.7 * t.VarO && t.VarD > 8)
+                    {
+                        t.IndepTime += dt;
+                        if (t.IndepTime > 2) t.IsLoopback = false;
+                    }
+                    else t.IndepTime = 0;
+                }
+            }
         }
 
         static double Smooth(double cur, double target, double aCoef, double rCoef)
