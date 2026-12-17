@@ -19,7 +19,8 @@ namespace DuckMe
         public HashSet<string> RefSet;
         public SelectionMode DuckSelMode;
         public HashSet<string> DuckSet;
-        public double ThreshInt, ThreshExt;
+        public double ThreshInt, ThreshExt, ThreshMic;
+        public List<string> MicIds = new();   // entrées audio de référence (id du périphérique)
         public bool ExtEnabled;
         public double Ratio;      // 0..1
         public double AttackS, ReleaseS, ResumeS;
@@ -30,10 +31,14 @@ namespace DuckMe
             Enabled = enabled,
             Mode = p.Mode,
             RefMode = p.RefMode,
-            RefSet = new HashSet<string>(p.RefPrograms.Select(x => x.Exe.ToLowerInvariant())),
+            RefSet = new HashSet<string>(p.RefPrograms.Select(x => x.Exe), StringComparer.OrdinalIgnoreCase),
             DuckSelMode = p.DuckSelMode,
-            DuckSet = new HashSet<string>(p.DuckPrograms.Select(x => x.Exe.ToLowerInvariant())),
+            DuckSet = new HashSet<string>(p.DuckPrograms.Select(x => x.Exe), StringComparer.OrdinalIgnoreCase),
             ThreshInt = p.ThreshInt,
+            ThreshMic = p.ThreshMic,
+            MicIds = p.RefMode == SelectionMode.Only
+                ? p.RefPrograms.Where(x => ProgramCatalog.IsMic(x.Exe)).Select(x => ProgramCatalog.MicId(x.Exe)).ToList()
+                : new List<string>(),
             ThreshExt = p.ThreshExt,
             ExtEnabled = p.ExtEnabled,
             Ratio = Math.Clamp(p.Ratio / 100.0, 0, 1),
@@ -64,7 +69,7 @@ namespace DuckMe
 
     public sealed class Levels
     {
-        public float RefL, RefR, ExtL, ExtR, OutL, OutR;
+        public float RefL, RefR, ExtL, ExtR, OutL, OutR, Mic;
         public double GrDb;          // >= 0 ; >= Engine.MuteDb => muet
         public bool AnyDucked;       // au moins un programme ducké présent
         public bool GateClosed;      // la porte Ext empêche le ducking
@@ -118,6 +123,8 @@ namespace DuckMe
         Thread _thread;
         volatile bool _stop;
         readonly Dictionary<string, Tracked> _tracked = new();
+        readonly HashSet<string> _loopKeys = new();   // sessions loopback déjà reconnues (survit à leur recréation)
+        readonly Dictionary<string, MicTap> _mics = new();
         readonly Dictionary<string, MMDevice> _devices = new();
         MMDeviceEnumerator _enum;
         double _globalGr;
@@ -174,7 +181,7 @@ namespace DuckMe
                     try
                     {
                         if (now - lastDevices > 3) { RefreshDevices(); lastDevices = now; }
-                        if (now - lastRefresh > 0.5) { RefreshSessions(); lastRefresh = now; WriteDiag(); }
+                        if (now - lastRefresh > 0.5) { RefreshSessions(); SyncMics(_cfg); lastRefresh = now; WriteDiag(); }
                         var cfg = _cfg;
                         bool duckActive = cfg.Enabled && cfg.Mode == DuckMode.Duck;
                         if (wasEnabledDuck && !duckActive) RestoreAll();
@@ -194,6 +201,8 @@ namespace DuckMe
                 }
                 RestoreAll();
                 SaveRestore();
+                foreach (var m in _mics.Values) m.Dispose();
+                _mics.Clear();
             }
             finally { timeEndPeriod(1); }
         }
@@ -230,7 +239,7 @@ namespace DuckMe
                             string path, exe;
                             if (s.IsSystemSoundsSession) { path = ""; exe = ProgramCatalog.SystemExe; }
                             else { path = ProcessUtil.GetPath(pid); exe = ProcessUtil.ExeKey(path); }
-                            t = new Tracked { Key = key, Pid = pid, Exe = exe, Path = path };
+                            t = new Tracked { Key = key, Pid = pid, Exe = exe, Path = path, IsLoopback = _loopKeys.Contains(key) };
                             _tracked[key] = t;
                             // volume laissé bas par un plantage précédent ?
                             if (_pendingRestore.TryGetValue(exe, out var vol))
@@ -282,6 +291,27 @@ namespace DuckMe
             catch { }
         }
 
+        void SyncMics(EngineConfig cfg)
+        {
+            var want = new HashSet<string>(cfg.Enabled ? cfg.MicIds : new List<string>(), StringComparer.OrdinalIgnoreCase);
+            foreach (var id in _mics.Keys.Where(k => !want.Contains(k) || _mics[k].Failed).ToList())
+            {
+                _mics[id].Dispose();
+                _mics.Remove(id);
+            }
+            foreach (var id in want)
+            {
+                if (_mics.ContainsKey(id)) continue;
+                try
+                {
+                    var dev = _enum.GetDevice(id);
+                    if (dev.State != DeviceState.Active) continue;
+                    _mics[id] = new MicTap(dev);
+                }
+                catch { }
+            }
+        }
+
         static float SafePeak(Tracked t)
         {
             try { return t.Ctl.AudioMeterInformation.MasterPeakValue; } catch { return 0; }
@@ -323,6 +353,18 @@ namespace DuckMe
                 float others = (t.Dev != null && devSum.TryGetValue(t.Dev, out var sum) ? sum : 0) - (t.IsLoopback ? 0 : own);
                 DetectLoopback(t, own, Math.Max(0, others), dt);
             }
+            foreach (var k in _loopKeysAdd) _loopKeys.Add(k);
+            foreach (var k in _loopKeysRemove) _loopKeys.Remove(k);
+            _loopKeysAdd.Clear(); _loopKeysRemove.Clear();
+
+            // micros / entrées audio de référence
+            float micPk = 0;
+            foreach (var kv in _mics)
+            {
+                float pk = kv.Value.CurrentPeak();
+                perExe[ProgramCatalog.MicPrefix + kv.Key] = pk;
+                micPk = Math.Max(micPk, pk);
+            }
 
             foreach (var t in _tracked.Values)
             {
@@ -343,6 +385,7 @@ namespace DuckMe
 
             double refDb = ToDb(Math.Max(rl, rr));
             double over = refDb - cfg.ThreshInt;
+            if (_mics.Count > 0) over = Math.Max(over, ToDb(micPk) - cfg.ThreshMic);   // programmes ET/OU micro
             bool refActive = over > 0;
             RefActive = cfg.Enabled && refActive;
 
@@ -392,6 +435,7 @@ namespace DuckMe
             Current = new Levels
             {
                 RefL = rl, RefR = rr,
+                Mic = micPk,
                 ExtL = el, ExtR = er,
                 OutL = ol, OutR = orr,
                 GrDb = ducked.Count > 0 ? maxGr : _globalGr,
@@ -402,6 +446,8 @@ namespace DuckMe
                 Paused = MediaController.HasPausedSessions,
             };
         }
+
+        static readonly List<string> _loopKeysAdd = new(), _loopKeysRemove = new();
 
         static void DetectLoopback(Tracked t, float own, float others, double dt)
         {
@@ -414,7 +460,7 @@ namespace DuckMe
             if (sDb > -50 && oDb < -70)
             {
                 t.RealTime += dt;
-                if (t.RealTime > 0.3) { t.IsLoopback = false; t.LoopTime = 0; t.VarD = 100; t.Samples = 0; }
+                if (t.RealTime > 0.3) { t.IsLoopback = false; t.LoopTime = 0; t.VarD = 100; t.Samples = 0; _loopKeysRemove.Add(t.Key); }
             }
             else t.RealTime = 0;
 
@@ -428,22 +474,13 @@ namespace DuckMe
                 t.VarO += a * ((oDb - t.MeanO) * (oDb - t.MeanO) - t.VarO);
                 t.Samples += dt;
 
-                bool follows = t.Samples > 1.5 && t.VarO > 3 && t.VarD < 6 && t.VarD < 0.3 * t.VarO;
+                bool follows = t.Samples > 0.8 && t.VarO > 2 && t.VarD < 6 && t.VarD < 0.3 * t.VarO;
                 if (follows)
                 {
-                    t.LoopTime += dt; t.IndepTime = 0;
-                    if (t.LoopTime > 1.0) t.IsLoopback = true;
+                    t.LoopTime += dt;
+                    if (t.LoopTime > 0.5 && !t.IsLoopback) { t.IsLoopback = true; _loopKeysAdd.Add(t.Key); }
                 }
-                else
-                {
-                    t.LoopTime = 0;
-                    if (t.IsLoopback && t.VarD > 0.7 * t.VarO && t.VarD > 8)
-                    {
-                        t.IndepTime += dt;
-                        if (t.IndepTime > 2) t.IsLoopback = false;
-                    }
-                    else t.IndepTime = 0;
-                }
+                else t.LoopTime = 0;
             }
         }
 
@@ -523,6 +560,70 @@ namespace DuckMe
                 else File.WriteAllText(_restorePath, JsonSerializer.Serialize(all));
             }
             catch { }
+        }
+    }
+}
+
+namespace DuckMe
+{
+    /// <summary>Écoute une entrée audio (micro) pour en mesurer le niveau. Windows affiche alors l'icône « micro utilisé ».</summary>
+    public sealed class MicTap : IDisposable
+    {
+        readonly NAudio.CoreAudioApi.WasapiCapture _cap;
+        volatile float _peak;
+        long _ticks;
+        public volatile bool Failed;
+
+        public MicTap(MMDevice dev)
+        {
+            _cap = new NAudio.CoreAudioApi.WasapiCapture(dev, false, 20);
+            _cap.DataAvailable += OnData;
+            _cap.RecordingStopped += (s, e) => { if (e.Exception != null) Failed = true; };
+            _cap.StartRecording();
+        }
+
+        void OnData(object sender, NAudio.Wave.WaveInEventArgs e)
+        {
+            var wf = _cap.WaveFormat;
+            float p = 0;
+            int n = e.BytesRecorded;
+            var b = e.Buffer;
+            if (wf.BitsPerSample == 32)
+            {
+                bool isFloat = wf.Encoding == NAudio.Wave.WaveFormatEncoding.IeeeFloat || wf.Encoding == NAudio.Wave.WaveFormatEncoding.Extensible;
+                for (int i = 0; i + 3 < n; i += 4)
+                {
+                    float v = isFloat ? BitConverter.ToSingle(b, i) : BitConverter.ToInt32(b, i) / 2147483648f;
+                    v = Math.Abs(v); if (v > p) p = v;
+                }
+            }
+            else if (wf.BitsPerSample == 16)
+            {
+                for (int i = 0; i + 1 < n; i += 2) { float v = Math.Abs(BitConverter.ToInt16(b, i) / 32768f); if (v > p) p = v; }
+            }
+            else if (wf.BitsPerSample == 24)
+            {
+                for (int i = 0; i + 2 < n; i += 3)
+                {
+                    int x = (b[i] << 8 | b[i + 1] << 16 | b[i + 2] << 24) >> 8;
+                    float v = Math.Abs(x / 8388608f); if (v > p) p = v;
+                }
+            }
+            _peak = Math.Min(1f, p);
+            System.Threading.Interlocked.Exchange(ref _ticks, DateTime.UtcNow.Ticks);
+        }
+
+        /// <summary>Crête du dernier bloc reçu (0 si plus rien depuis 80 ms).</summary>
+        public float CurrentPeak()
+        {
+            long t = System.Threading.Interlocked.Read(ref _ticks);
+            return (DateTime.UtcNow.Ticks - t) < TimeSpan.TicksPerMillisecond * 80 ? _peak : 0f;
+        }
+
+        public void Dispose()
+        {
+            try { _cap.StopRecording(); } catch { }
+            try { _cap.Dispose(); } catch { }
         }
     }
 }

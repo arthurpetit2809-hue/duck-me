@@ -20,8 +20,11 @@ namespace DuckMe
         readonly TextBlock _status;
         List<CatalogEntry> _all = new();
 
-        public ProgramPicker(IEnumerable<string> alreadyAdded)
+        readonly bool _inputs;
+
+        public ProgramPicker(IEnumerable<string> alreadyAdded, bool includeInputs = false)
         {
+            _inputs = includeInputs;
             _exclude = new HashSet<string>(alreadyAdded ?? Enumerable.Empty<string>(), StringComparer.OrdinalIgnoreCase);
             Title = Loc.T("PickTitle");
             Width = 520; Height = 620;
@@ -128,6 +131,7 @@ namespace DuckMe
             _all = await Task.Run(() =>
             {
                 var l = ProgramCatalog.Build(sessions).Where(e => !_exclude.Contains(e.Exe)).ToList();
+                if (_inputs) l.InsertRange(0, ProgramCatalog.Inputs().Where(e => !_exclude.Contains(e.Exe)));
                 foreach (var e in l) e.Icon = ProgramCatalog.GetIcon(e.Path, e.Exe, e.IconPath);
                 return l;
             });
@@ -145,7 +149,8 @@ namespace DuckMe
                 {
                     E = e,
                     Icon = e.Icon,
-                    Sub = (e.Playing ? Loc.T("Playing") + "  ·  " : e.Running ? Loc.T("Running") + "  ·  " : "") + (e.Exe.StartsWith("#") ? "" : e.Exe),
+                    Sub = e.IsInput ? Loc.T("AudioInput")
+                        : (e.Playing ? Loc.T("Playing") + "  ·  " : e.Running ? Loc.T("Running") + "  ·  " : "") + (e.Exe.StartsWith("#") ? "" : e.Exe),
                 })
                 .ToList();
             _list.ItemsSource = rows;

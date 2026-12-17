@@ -19,6 +19,7 @@ namespace DuckMe
         public string Path { get; set; }
         public bool Playing { get; set; }
         public bool Running { get; set; }
+        public bool IsInput { get; set; }
         public string IconPath { get; set; }
         public string AppFamily { get; set; }
         public ImageSource Icon { get; set; }
@@ -29,6 +30,27 @@ namespace DuckMe
     public static class ProgramCatalog
     {
         public const string SystemExe = "#system";
+        public const string MicPrefix = "#mic:";
+        public static bool IsMic(string exe) => exe != null && exe.StartsWith(MicPrefix, StringComparison.OrdinalIgnoreCase);
+        public static string MicId(string exe) => exe.Substring(MicPrefix.Length);
+
+        /// <summary>Entrées audio actives (micros, entrées de carte son).</summary>
+        public static List<CatalogEntry> Inputs()
+        {
+            var list = new List<CatalogEntry>();
+            try
+            {
+                var en = new NAudio.CoreAudioApi.MMDeviceEnumerator();
+                foreach (var d in en.EnumerateAudioEndPoints(NAudio.CoreAudioApi.DataFlow.Capture, NAudio.CoreAudioApi.DeviceState.Active))
+                {
+                    string name;
+                    try { name = d.FriendlyName; } catch { name = "Micro"; }
+                    list.Add(new CatalogEntry { Name = name, Exe = MicPrefix + d.ID, Path = "", IsInput = true });
+                }
+            }
+            catch { }
+            return list;
+        }
         public static readonly string SelfExe = "duckme.exe";
 
         static readonly string[] Skip = { "uninstall", "unins0", "setup", "update", "crashreport", "helper", "readme", "license", "désinstaller", "desinstaller" };
@@ -180,9 +202,27 @@ namespace DuckMe
         // ------------------------------------------------------------ icônes
         static readonly ConcurrentDictionary<string, ImageSource> _icons = new(StringComparer.OrdinalIgnoreCase);
 
+        static ImageSource _mic;
+        /// <summary>Icône de micro (dessinée en vectoriel).</summary>
+        public static ImageSource MicIcon()
+        {
+            if (_mic != null) return _mic;
+            var g = new DrawingGroup();
+            var bg = new GeometryDrawing(new SolidColorBrush(Color.FromRgb(0x2F, 0x6F, 0xB0)), null, new RectangleGeometry(new Rect(0, 0, 24, 24), 5, 5));
+            var mic = new GeometryDrawing(Brushes.White, null, Geometry.Parse(
+                "M12,3.5 A2.6,2.6 0 0 0 9.4,6.1 L9.4,11.4 A2.6,2.6 0 0 0 14.6,11.4 L14.6,6.1 A2.6,2.6 0 0 0 12,3.5 Z " +
+                "M6.6,10.6 L7.9,10.6 A4.1,4.1 0 0 0 16.1,10.6 L17.4,10.6 A5.4,5.4 0 0 1 12.65,16.35 L12.65,18.6 L15.2,18.6 L15.2,20 L8.8,20 L8.8,18.6 L11.35,18.6 L11.35,16.35 A5.4,5.4 0 0 1 6.6,10.6 Z"));
+            g.Children.Add(bg); g.Children.Add(mic);
+            g.Freeze();
+            var img = new DrawingImage(g); img.Freeze();
+            _mic = img;
+            return img;
+        }
+
         public static ImageSource GetIcon(string path, string exe = null, string iconPath = null)
         {
             if (exe == SystemExe) return SystemIcon();
+            if (IsMic(exe)) return MicIcon();
             if (!string.IsNullOrEmpty(iconPath) && File.Exists(iconPath))
             {
                 if (_icons.TryGetValue(iconPath, out var png)) return png;

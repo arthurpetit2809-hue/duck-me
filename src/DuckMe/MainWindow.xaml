@@ -190,10 +190,10 @@
 
         <!-- ============ Zone principale ============ -->
         <Viewbox Grid.Row="2" Stretch="Uniform" Margin="20,10,20,16">
-        <Grid Width="1320" Height="640">
+        <Grid Height="640">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="370"/>
-                <ColumnDefinition Width="190"/>
+                <ColumnDefinition Width="Auto" MinWidth="190"/>
                 <ColumnDefinition Width="2"/>
                 <ColumnDefinition Width="388"/>
                 <ColumnDefinition Width="370"/>
@@ -212,7 +212,8 @@
             </StackPanel>
 
             <!-- Vumètre Int -->
-            <StackPanel Grid.Column="1" VerticalAlignment="Center" HorizontalAlignment="Center" Margin="0,0,0,0">
+            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Center" Margin="0,0,10,0">
+            <StackPanel VerticalAlignment="Top" Width="190">
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="22,0,0,6">
                     <TextBlock Style="{StaticResource BigLabel}" Text="{Binding [Thresh], Source={x:Static local:Loc.I}}"/>
                     <TextBlock Text="{Binding [Int], Source={x:Static local:Loc.I}}" FontSize="17" FontWeight="Bold" VerticalAlignment="Bottom" Margin="5,0,0,3"/>
@@ -223,6 +224,17 @@
                 <TextBlock x:Name="IntSources" FontSize="12" Foreground="#8FD88F" HorizontalAlignment="Center" TextAlignment="Center"
                            TextWrapping="Wrap" MaxWidth="180" Margin="0,4,0,0" MinHeight="16"
                            ToolTip="{Binding [TipSources], Source={x:Static local:Loc.I}}"/>
+            </StackPanel>
+            <!-- Micro (visible quand une entrée audio est dans les références) -->
+            <StackPanel x:Name="MicPanel" VerticalAlignment="Top" Width="150" Visibility="Collapsed">
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="22,0,0,6">
+                    <TextBlock Style="{StaticResource BigLabel}" Text="{Binding [Thresh], Source={x:Static local:Loc.I}}"/>
+                    <TextBlock Text="{Binding [Mic], Source={x:Static local:Loc.I}}" FontSize="17" FontWeight="Bold" VerticalAlignment="Bottom" Margin="5,0,0,3"/>
+                </StackPanel>
+                <local:LevelMeter x:Name="MicMeter" Height="320" HorizontalAlignment="Center" Margin="24,0,0,0"
+                                  ToolTip="{Binding [TipThreshMic], Source={x:Static local:Loc.I}}"/>
+                <TextBlock x:Name="MicValue" Style="{StaticResource BigValue}"/>
+            </StackPanel>
             </StackPanel>
 
             <!-- Séparateur -->

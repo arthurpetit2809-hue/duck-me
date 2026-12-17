@@ -67,6 +67,8 @@ namespace DuckMe
             ResumeKnob.ValueChanged += v => { W.ResumeSec = Math.Round(v, 1); A.ApplyAndSave(); };
 
             IntMeter.DefaultThreshold = -40;
+            MicMeter.DefaultThreshold = -35;
+            MicMeter.ThresholdChanged += v => { W.ThreshMic = v; MicValue.Text = Db(v); A.ApplyAndSave(); };
             ExtMeter.DefaultThreshold = -30;
             IntMeter.ThresholdChanged += v => { W.ThreshInt = v; IntValue.Text = Db(v); A.ApplyAndSave(); };
             ExtMeter.ThresholdChanged += v => { W.ThreshExt = v; ExtValue.Text = Db(v); A.ApplyAndSave(); };
@@ -135,6 +137,7 @@ namespace DuckMe
                 ResumeKnob.Value = W.ResumeSec;
 
                 IntMeter.Threshold = W.ThreshInt; IntValue.Text = Db(W.ThreshInt);
+                MicMeter.Threshold = W.ThreshMic; MicValue.Text = Db(W.ThreshMic);
                 ExtMeter.Threshold = W.ThreshExt; ExtValue.Text = Db(W.ThreshExt);
                 ExtCheck.IsChecked = W.ExtEnabled;
                 ExtMeter.ThresholdEnabled = W.ExtEnabled;
@@ -195,7 +198,9 @@ namespace DuckMe
                 if (W.DuckPrograms.RemoveAll(p => refExes.Contains(p.Exe)) > 0 && !_loading) A.ApplyAndSave();
             }
             _refTiles = MakeTiles(W.RefPrograms, true, null);
-            _duckTiles = MakeTiles(W.DuckPrograms, false, Mirror ? W.RefPrograms : null);
+            _duckTiles = MakeTiles(W.DuckPrograms, false, Mirror ? W.RefPrograms.Where(p => !ProgramCatalog.IsMic(p.Exe)).ToList() : null);
+            MicPanel.Visibility = W.RefMode == SelectionMode.Only && W.RefPrograms.Any(p => ProgramCatalog.IsMic(p.Exe))
+                ? Visibility.Visible : Visibility.Collapsed;
             RefTiles.ItemsSource = _refTiles;
             DuckTiles.ItemsSource = _duckTiles;
         }
@@ -229,6 +234,7 @@ namespace DuckMe
             IntMeter.Push(lv.RefL, lv.RefR, dt);
             ExtMeter.Push(lv.ExtL, lv.ExtR, dt);
             OutMeter.Push(lv.OutL, lv.OutR, dt);
+            if (MicPanel.Visibility == Visibility.Visible) MicMeter.Push(lv.Mic, lv.Mic, dt);
             UpdateActivity(lv, now);
 
             if (W.Mode == DuckMode.Pause)
@@ -264,7 +270,7 @@ namespace DuckMe
             _lastSources = now;
             var cfg = A.Config;
             var names = per
-                .Where(kv => kv.Value > 0.001f && cfg.IsRef(kv.Key))
+                .Where(kv => kv.Value > 0.001f && (ProgramCatalog.IsMic(kv.Key) ? cfg.MicIds.Count > 0 : cfg.IsRef(kv.Key)))
                 .OrderByDescending(kv => kv.Value)
                 .Select(kv => DisplayName(kv.Key))
                 .Distinct()
@@ -323,7 +329,7 @@ namespace DuckMe
             var list = t.IsRefSide ? W.RefPrograms : W.DuckPrograms;
             var exclude = list.Select(x => x.Exe).ToList();
             if (!t.IsRefSide && Mirror) exclude.AddRange(W.RefPrograms.Select(x => x.Exe));
-            var picker = new ProgramPicker(exclude) { Owner = this };
+            var picker = new ProgramPicker(exclude, t.IsRefSide && W.RefMode == SelectionMode.Only) { Owner = this };
             if (picker.ShowDialog() == true && picker.Selected != null)
             {
                 foreach (var sel in picker.Selected)

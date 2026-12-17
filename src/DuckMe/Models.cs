@@ -34,6 +34,7 @@ namespace DuckMe
         public DuckMode Mode { get; set; } = DuckMode.Duck;
         public double ThreshInt { get; set; } = -40;
         public double ThreshExt { get; set; } = -30;
+        public double ThreshMic { get; set; } = -35;
         public bool ExtEnabled { get; set; } = false;
         public double Ratio { get; set; } = 66;       // %
         public double AttackMs { get; set; } = 20;
